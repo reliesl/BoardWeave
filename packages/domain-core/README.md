@@ -25,6 +25,16 @@ The identity layer validates data shape, scoped IDs and references. Passing `val
 
 Hashes supplied with source documents/resources are declarations by the adapter, not proof that this package read or verified source bytes. Missing assembly placement means `unplaced`, never an implicit transform at origin.
 
+## Connection and tracing API
+
+`confirmConnection(project, id, by, at, evidenceIds)` returns a detached proposed state without incrementing revision. Explicit confirmation accepts draft/candidate/pending records only when both endpoints bind uniquely and selected evidence matches the device, ordered endpoints and each endpoint's current revision. It does not upgrade evidence kind. Route actual edits through the coordinator once implemented.
+
+`connectionStatus`, `connectionStatuses` and `effectiveConnections` are read-only queries. The default `device` mode excludes planning-only connections; `planning` mode preserves planning evidence labels. Stored invalid confirmation/evidence timestamps produce explicit ineffective reasons rather than destroying historical records. Command timestamps must be valid UTC ISO calendar timestamps.
+
+`trace(project, start, { mode?, maxVisited? })` returns endpoints, evidence-bearing edges, boundaries and a truncation flag. The default visit budget is 1000. Explicit net members remain instance-scoped; unknown components do not imply internal pin-to-pin conduction. Failed-document targets produce boundaries, not proven edges. Fixed lexical ordering keeps bounded traversal independent of connection-array order. This is an electrical connectivity query, not a functional simulation.
+
+A/B verification: strict TypeScript checking and two independent complete test runs passed (29 tests per run). Coordinator isolation, update and undo/redo acceptance is still pending.
+
 ## Scope
 
 Design and instance identity, explicit connection evidence, bounded electrical traversal, revision-guarded transactions and linear undo/redo are the M0 targets. See [ADR 0001](../../docs/adr/0001-domain-evidence-and-revisions.md) and the [acceptance matrix](../../docs/testing/domain-core.md).

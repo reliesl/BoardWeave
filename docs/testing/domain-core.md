@@ -25,6 +25,16 @@ The tests use original synthetic data. Counts of assertions are not counts of ve
 | M0-17 | Invalid enums, empty IDs, invalid references and nonfinite coordinates rejected | Pending |
 | M0-18 | Two clean deterministic runs require no EDA, browser, network or private fixture | Pending |
 
+## A/B checkpoint
+
+Strict TypeScript 5.9.3 checking and two complete Node test runs passed: 29 tests each (14 identity and 15 connection/tracing tests). The matrix above remains pending final integrated M0 acceptance, not a claim that transaction requirements already pass.
+
+- `test/identity.test.ts`: scoped identity, current/history separation, schema/accessor rejection, detached inputs and sparse unplaced schemes (M0-01/02/15/16/17).
+- `test/connections.test.ts`: explicit confirmation, planning separation, device/dual-revision/source applicability, timestamp validity and duplicate pairs (M0-03/04/05/07/17).
+- `test/tracing.test.ts`: scoped networks, explicit branches/cycles, unknown boundaries, failed-document exclusion, stale connections and deterministic budget truncation (M0-01/05/06/07/08/17).
+
+Review fixes include excluding failed-document targets before emitting proven edges and enforcing timestamp validity consistently between commands and queries. A suspected regex escaping issue was disproved by successful positive execution; no speculative regex repair was made. Tests are original synthetic fixtures, not physical connectivity certification.
+
 ## Review requirements
 
 State-preservation tests compare before/after content rather than only observing an exception. Unknown boundary reporting must distinguish missing input from confirmed lack of edges. Runtime validation is required even when static types compile. Failure-path tests must use production APIs rather than duplicating implementation logic in the test.
