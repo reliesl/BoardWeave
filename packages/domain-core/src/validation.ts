@@ -1,4 +1,4 @@
-import type { BoardSnapshot, BoardDesign, BoardInstance, InstanceEndpointRef, ProjectState } from './model.ts';
+import type { BoardSnapshot, BoardDesign, BoardInstance, Connection, InstanceEndpointRef, ProjectState } from './model.ts';
 
 export class DomainError extends Error {
   readonly code: string;
@@ -102,6 +102,7 @@ export function validateDesign(value: unknown): asserts value is BoardDesign {
   const snapshots = [d.currentSnapshot, ...d.historySnapshots]; unique(snapshots, s => s.revision); snapshots.forEach(validateSnapshot);
 }
 export function validateInstance(value: unknown): asserts value is BoardInstance { instance(value, 'instance'); }
+export function validateConnection(value: unknown): asserts value is Connection { connection(value, 'connection'); }
 export function validateEndpoint(value: unknown): asserts value is InstanceEndpointRef { endpoint(value, 'endpoint'); }
 // Structural/reference integrity only; confirmation/evidence applicability is a separate policy.
 export function validateProject(value: unknown): asserts value is ProjectState {
