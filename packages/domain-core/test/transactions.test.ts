@@ -279,3 +279,81 @@ test('M0-18 applyCommand is pure with an explicit registry', () => {
   registry.retainProject(result);
   registry.check('design-a', snapshot('r2'));
 });
+test('M0-10 a cancelled preview leaves no retained revision', () => {
+  const c = new DomainCoordinator(project());
+  const preview = c.preview({ expectedRevision: 0, label: 'import', operations: [update('r2')] });
+  c.cancelPreview(preview.token);
+  // A different content may still take revision 1: the cancelled candidate was never accepted.
+  const applied = c.execute({ expectedRevision: 0, label: 'other', operations: [update('r3')] });
+  assert.equal(applied.revision, 1);
+  assert.equal(applied.designs[0]!.currentSnapshot.revision, 'r3');
+});
+test('M0-12 a failed command does not pollute the registry for the next writer', () => {
+  const c = new DomainCoordinator(project());
+  assert.throws(() => c.execute({ expectedRevision: 0, label: 'bad', operations: [update('r2'), { type: 'addInstance', instance: { instanceId: 'instance-x', designId: 'missing-design', displayName: 'X' } }] }), code('MISSING_REFERENCE'));
+  assert.equal(c.revision, 0);
+  const accepted = c.execute({ expectedRevision: 0, label: 'import', operations: [update('r2')] });
+  assert.equal(accepted.revision, 1);
+});
+test('M0-11 removing a connection orphans the note that targeted it', () => {
+  const draft: Connection = { connectionId: 'link-a', state: 'draft', endpoints: [endpoint(), endpoint('board-1', 'socket-b')], evidence: [], confirmation: null };
+  const note = { recordId: 'note-a', text: 'Check this link', seenAtRevision: 0, targets: [{ target: { kind: 'connection' as const, connectionId: 'link-a' }, status: 'resolved' as const }] };
+  const c = new DomainCoordinator({ ...withLink(true), connections: [draft], notes: [note] });
+  const before = c.read().notes[0]!;
+  assert.equal(before.targets[0]!.status, 'resolved');
+  c.execute({ expectedRevision: 0, label: 'retire', operations: [{ type: 'removeConnection', connectionId: 'link-a' }] });
+  assert.equal(c.read().connections.length, 0);
+  assert.equal(c.read().notes[0]!.targets[0]!.status, 'orphaned');
+  assert.equal(c.read().notes[0]!.text, before.text);
+});
+test('M0-17 a confirmed connection cannot be added directly and a pending one cannot be rebound', () => {
+  const c = new DomainCoordinator(project());
+  assert.throws(() => c.execute({ expectedRevision: 0, label: 'smuggle', operations: [{ type: 'addConnection', connection: confirmed() }] }), code('INVALID_INPUT'));
+  const draft: Connection = { connectionId: 'link-b', state: 'draft', endpoints: [endpoint(), endpoint('board-1', 'socket-b')], evidence: [evidence()], confirmation: null };
+  c.execute({ expectedRevision: 0, label: 'draft', operations: [{ type: 'addConnection', connection: draft }] });
+  // An unconfirmed link may be rebound; the rebound link stays unconfirmed.
+  const rebound = c.execute({ expectedRevision: 1, label: 'rebind', operations: [{ type: 'setConnectionEndpoints', connectionId: 'link-b', endpoints: [endpoint(), null] }] });
+  assert.equal(rebound.connections[0]!.state, 'draft');
+  const locked = new DomainCoordinator({ ...project(), connections: [confirmed()] });
+  assert.throws(() => locked.execute({ expectedRevision: 0, label: 'rebind', operations: [{ type: 'setConnectionEndpoints', connectionId: 'link-a', endpoints: [endpoint(), null] }] }), code('CONFIRMED_CONNECTION'));
+  const pending: Connection = { ...draft, connectionId: 'link-c', state: 'pending' };
+  const p = new DomainCoordinator({ ...project(), connections: [pending] });
+  assert.throws(() => p.execute({ expectedRevision: 0, label: 'rebind', operations: [{ type: 'setConnectionEndpoints', connectionId: 'link-c', endpoints: [endpoint(), null] }] }), code('CONFIRMED_CONNECTION'));
+});
+test('M0-15 an unconfirmed connection may not carry a stale confirmation', () => {
+  const forged: Connection = { ...confirmed(), state: 'candidate' };
+  assert.throws(() => new DomainCoordinator({ ...project(), connections: [forged] }), code('INVALID_INPUT'));
+  assert.throws(() => validateProject({ ...project(), connections: [forged] }), code('INVALID_INPUT'));
+});
+test('M0-16 describe reports note text and resource description changes', () => {
+  const c = new DomainCoordinator(withLink(true));
+  const note = c.read().notes[0]!;
+  const preview = c.preview({ expectedRevision: 0, label: 'edit note', operations: [{ type: 'setNotes', value: [{ ...note, text: 'Check the joint again' }] }] });
+  assert.deepEqual(preview.changes, ['note:note-a text changed']);
+  const resource = { resourceId: 'res-a', kind: 'document' as const, displayName: 'Doc', sourceHash: 'sha256:aa' };
+  const r = new DomainCoordinator({ ...project(), resources: [resource] });
+  const changed = r.preview({ expectedRevision: 0, label: 'rename', operations: [{ type: 'setResources', value: [{ ...resource, displayName: 'Renamed' }] }] });
+  assert.deepEqual(changed.changes, ['resource:res-a description changed']);
+});
+test('M0-14 two coordinators sharing one registry reject the second writer', () => {
+  const registry = SnapshotRegistry.of(project());
+  const first = new DomainCoordinator(project(), registry);
+  const second = new DomainCoordinator(project(), registry);
+  first.execute({ expectedRevision: 0, label: 'import', operations: [update('r2')] });
+  second.execute({ expectedRevision: 0, label: 'import', operations: [update('r2')] });
+  // Reusing a registered snapshot revision for different content must fail even though the second writer never saw the first edit.
+  assert.throws(() => second.execute({ expectedRevision: 1, label: 'forge', operations: [{ type: 'updateSnapshot', designId: 'design-a', snapshot: { ...snapshot('r1'), projectorVersion: 'forged-v2' } }] }), code('SNAPSHOT_REVISION_CONFLICT'));
+});
+test('M0-14 a restored registry keeps rejecting retired revisions after a reload', () => {
+  const first = new DomainCoordinator(project());
+  first.execute({ expectedRevision: 0, label: 'import', operations: [update('r2')] });
+  first.execute({ expectedRevision: 1, label: 'import again', operations: [update('r3')] });
+  const saved = first.read();
+  const entries = SnapshotRegistry.of(first.read()).serialize();
+  // Simulate a host save that only keeps the current snapshot: revision 1 content is no longer in history.
+  const trimmed: ProjectState = { ...saved, designs: saved.designs.map(design => ({ ...design, historySnapshots: [] })) };
+  const restored = SnapshotRegistry.restore(entries);
+  const reloaded = new DomainCoordinator(trimmed, restored);
+  assert.throws(() => reloaded.execute({ expectedRevision: trimmed.revision, label: 'forge', operations: [{ type: 'updateSnapshot', designId: 'design-a', snapshot: { ...snapshot('r1'), projectorVersion: 'forged-v2' } }] }), code('SNAPSHOT_REVISION_CONFLICT'));
+  assert.throws(() => SnapshotRegistry.restore([['["design-a","r1"]', '{"bad":true}']]), code('INVALID_INPUT'));
+});

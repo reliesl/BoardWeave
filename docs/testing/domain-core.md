@@ -37,16 +37,17 @@ Review fixes include excluding failed-document targets before emitting proven ed
 
 ## C checkpoint
 
-`test/transactions.test.ts` adds 22 cases; the package now runs 53 tests, and strict checking plus two complete runs pass in one receipt (`validation/m0-domain/checks-*.json`, not part of the public package).
+`test/transactions.test.ts` adds 30 cases; the package now runs 61 tests, and strict checking plus two complete runs pass in one receipt (`validation/m0-domain/checks-*.json`, not part of the public package).
 
 - Payload validation happens before any mutation: malformed operations raise `DomainError`, not a raw `TypeError`, and the state is unchanged (M0-12/17).
 - A preview is bound to the base revision and a random token. Replaying it, cancelling it twice, or applying it after an intervening edit fails and leaves content, revision and history untouched (M0-09/10).
-- The registry of accepted `(designId, snapshotRevision)` contents lives outside the coordinator's undo/redo history, so undo cannot launder a conflicting revision. Two coordinators sharing one registry reject the second writer (M0-14).
+- The registry of accepted `(designId, snapshotRevision)` contents lives outside the coordinator's undo/redo history, so undo cannot launder a conflicting revision. It serializes to plain data and restores from it, and two coordinators constructed over the same registry reject a conflicting second write (M0-14).
 - A source update that invalidates a confirmed link downgrades it to `pending`; returning source data does not re-confirm it, and a `pending` link is retired or rebound explicitly rather than deleted (M0-03/11).
 - Every accepted command, including undo and redo, advances the revision; a command that changes no content consumes no revision and creates no undo step.
 - Returned and stored states are detached copies; mutating a returned snapshot or a constructor input does not change authority (M0-15).
 
-Known limitation, asserted rather than hidden: the snapshot registry is host state, not part of `ProjectState`. A coordinator rehydrated from a saved project can only see revisions retained in its history, so it cannot detect a revision that was retired before that save. Persisting the registry is an adapter/host obligation for the next gate.
+Known boundary, asserted rather than hidden: the snapshot registry is host state, not part of `ProjectState`. A coordinator built from a saved project alone can only see revisions retained in its history, so it cannot detect a revision retired before that save. The package therefore exposes `serialize()`/`restore()` and an optional registry constructor argument; persisting the entries beside the project is an adapter/host obligation for the next gate, and the test simulates both the trimmed save and the restored registry.
+- Draft and candidate links may not carry a confirmation; only `pending` may retain the one recorded before a downgrade. A draft link is rebindable, a pending or confirmed one is not (M0-17).
 
 ## Review requirements
 

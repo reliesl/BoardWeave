@@ -116,6 +116,8 @@ export function validateProject(value: unknown): asserts value is ProjectState {
     unique(c.evidence, e => e.evidenceId);
     if (c.state !== 'pending') for (const e of c.endpoints) if (e) requireDomain(instances.has(e.instanceId), 'MISSING_REFERENCE', 'Connection instance');
     if (c.state === 'confirmed') requireDomain(c.confirmation !== null && c.endpoints.every(e => e !== null), 'MISSING_REFERENCE', 'Confirmed connection');
+    // Draft and candidate are pre-confirmation states: carrying a confirmation there would be an unrecorded claim.
+    if (c.state === 'draft' || c.state === 'candidate') requireDomain(c.confirmation === null, 'INVALID_INPUT', 'Unconfirmed connection carries no confirmation');
     if (c.confirmation) for (const evidenceId of c.confirmation.evidenceIds) requireDomain(c.evidence.some(e => e.evidenceId === evidenceId), 'MISSING_REFERENCE', 'Confirmation evidence');
   }
   for (const n of p.notes) for (const item of n.targets) {

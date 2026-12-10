@@ -120,6 +120,7 @@ export function prepareCommand(value: unknown): Command {
 }
 
 // A snapshot revision is immutable content for one design, even after undo and redo are cleared.
+export type RegistryEntry = readonly [key: string, snapshot: string];
 export class SnapshotRegistry {
   readonly #entries = new Map<string, string>();
   constructor(designs: readonly { designId: string; snapshots: readonly BoardSnapshot[] }[]) {
@@ -127,6 +128,26 @@ export class SnapshotRegistry {
   }
   static of(project: ProjectState): SnapshotRegistry {
     return new SnapshotRegistry(project.designs.map(design => ({ designId: design.designId, snapshots: [design.currentSnapshot, ...design.historySnapshots] })));
+  }
+  // Plain data so a host can persist the registry beside the project; restoring it is how a reload keeps the guarantee.
+  serialize(): readonly RegistryEntry[] {
+    return [...this.#entries.entries()].map(([key, snapshot]) => [key, snapshot] as const);
+  }
+  static restore(entries: unknown): SnapshotRegistry {
+    dataOnly(entries);
+    requireDomain(Array.isArray(entries), 'INVALID_INPUT', 'Registry entries');
+    const registry = new SnapshotRegistry([]);
+    for (const entry of entries) {
+      requireDomain(Array.isArray(entry) && entry.length === 2 && typeof entry[0] === 'string' && typeof entry[1] === 'string', 'INVALID_INPUT', 'Registry entry');
+      const [key, value] = entry as [string, string];
+      const parsedKey: unknown = JSON.parse(key);
+      requireDomain(Array.isArray(parsedKey) && parsedKey.length === 2 && typeof parsedKey[0] === 'string' && typeof parsedKey[1] === 'string' && parsedKey[1].length > 0, 'INVALID_INPUT', 'Registry key');
+      const snapshot: unknown = JSON.parse(value);
+      validateSnapshot(snapshot);
+      requireDomain(snapshot.revision === parsedKey[1], 'INVALID_INPUT', 'Registry revision');
+      registry.#entries.set(key, canonical(snapshot));
+    }
+    return registry;
   }
   check(designId: string, snapshot: BoardSnapshot): void {
     const existing = this.#entries.get(JSON.stringify([designId, snapshot.revision]));
@@ -250,19 +271,34 @@ function describe(before: ProjectState, after: ProjectState): string[] {
   const changes: string[] = [];
   for (const design of after.designs) {
     const previous = before.designs.find(item => item.designId === design.designId);
-    if (previous && previous.currentSnapshot.revision !== design.currentSnapshot.revision) changes.push(`design:${design.designId} snapshot ${previous.currentSnapshot.revision} -> ${design.currentSnapshot.revision}`);
+    if (!previous) changes.push(`design:${design.designId} added`);
+    else if (previous.currentSnapshot.revision !== design.currentSnapshot.revision) changes.push(`design:${design.designId} snapshot ${previous.currentSnapshot.revision} -> ${design.currentSnapshot.revision}`);
+    else if (canonical(previous.currentSnapshot) !== canonical(design.currentSnapshot)) changes.push(`design:${design.designId} snapshot content changed`);
+    else if (previous.historySnapshots.length !== design.historySnapshots.length) changes.push(`design:${design.designId} history changed`);
   }
-  for (const instance of after.instances) if (!before.instances.some(item => item.instanceId === instance.instanceId)) changes.push(`instance:${instance.instanceId} added`);
+  for (const design of before.designs) if (!after.designs.some(item => item.designId === design.designId)) changes.push(`design:${design.designId} removed`);
+  for (const instance of after.instances) {
+    const previous = before.instances.find(item => item.instanceId === instance.instanceId);
+    if (!previous) changes.push(`instance:${instance.instanceId} added`);
+    else if (previous.designId !== instance.designId) changes.push(`instance:${instance.instanceId} design changed`);
+    else if (previous.displayName !== instance.displayName) changes.push(`instance:${instance.instanceId} renamed`);
+  }
+  for (const instance of before.instances) if (!after.instances.some(item => item.instanceId === instance.instanceId)) changes.push(`instance:${instance.instanceId} removed`);
   for (const connection of after.connections) {
     const previous = before.connections.find(item => item.connectionId === connection.connectionId);
     if (!previous) changes.push(`connection:${connection.connectionId} added (${connection.state})`);
-    else if (previous.state !== connection.state) changes.push(`connection:${connection.connectionId} ${previous.state} -> ${connection.state}`);
-    else if (canonical(previous.endpoints) !== canonical(connection.endpoints)) changes.push(`connection:${connection.connectionId} endpoints changed`);
+    else {
+      if (previous.state !== connection.state) changes.push(`connection:${connection.connectionId} ${previous.state} -> ${connection.state}`);
+      if (canonical(previous.endpoints) !== canonical(connection.endpoints)) changes.push(`connection:${connection.connectionId} endpoints changed`);
+      if (canonical(previous.evidence) !== canonical(connection.evidence)) changes.push(`connection:${connection.connectionId} evidence changed`);
+      if (canonical(previous.confirmation) !== canonical(connection.confirmation)) changes.push(`connection:${connection.connectionId} confirmation changed`);
+    }
   }
   for (const connection of before.connections) if (!after.connections.some(item => item.connectionId === connection.connectionId)) changes.push(`connection:${connection.connectionId} removed`);
   for (const note of after.notes) {
     const previous = before.notes.find(item => item.recordId === note.recordId);
     if (!previous) { changes.push(`note:${note.recordId} added`); continue; }
+    if (previous.text !== note.text) changes.push(`note:${note.recordId} text changed`);
     const was = new Map(previous.targets.map(item => [canonical(item.target), item.status]));
     const now = new Set<string>();
     for (const item of note.targets) {
@@ -279,6 +315,7 @@ function describe(before: ProjectState, after: ProjectState): string[] {
     const previous = before.resources.find(item => item.resourceId === resource.resourceId);
     if (!previous) changes.push(`resource:${resource.resourceId} added`);
     else if (previous.sourceHash !== resource.sourceHash) changes.push(`resource:${resource.resourceId} hash changed`);
+    else if (previous.kind !== resource.kind || previous.displayName !== resource.displayName) changes.push(`resource:${resource.resourceId} description changed`);
   }
   for (const resource of before.resources) if (!after.resources.some(item => item.resourceId === resource.resourceId)) changes.push(`resource:${resource.resourceId} removed`);
   for (const layout of after.layouts) {
@@ -305,10 +342,14 @@ export class DomainCoordinator {
   #preview: { token: string; baseRevision: number; candidate: ProjectState } | null = null;
   #counter = 0;
 
-  constructor(initial: unknown) {
+  constructor(initial: unknown, registry?: SnapshotRegistry) {
     validateState(initial);
     this.#state = clone(initial);
-    this.#registry = SnapshotRegistry.of(initial);
+    // A host that persisted the registry passes it back in; otherwise the guarantee starts at the loaded project.
+    const restored = registry ?? SnapshotRegistry.of(initial);
+    restored.checkProject(this.#state);
+    restored.retainProject(this.#state);
+    this.#registry = restored;
   }
   get revision(): number { return this.#state.revision; }
   read(): ProjectState { return clone(this.#state); }
