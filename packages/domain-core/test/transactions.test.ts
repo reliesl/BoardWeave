@@ -334,6 +334,10 @@ test('M0-16 describe reports note text and resource description changes', () => 
   const r = new DomainCoordinator({ ...project(), resources: [resource] });
   const changed = r.preview({ expectedRevision: 0, label: 'rename', operations: [{ type: 'setResources', value: [{ ...resource, displayName: 'Renamed' }] }] });
   assert.deepEqual(changed.changes, ['resource:res-a description changed']);
+  // Scheme renames and note seen-revision bumps must not look like no-ops.
+  const scheme = r.read().schemes[0]!;
+  assert.deepEqual(r.preview({ expectedRevision: 0, label: 'rename scheme', operations: [{ type: 'setSchemes', value: [{ ...scheme, displayName: 'Second scheme' }] }] }).changes, ['scheme:scheme-a renamed']);
+  assert.deepEqual(c.preview({ expectedRevision: 0, label: 'bump note', operations: [{ type: 'setNotes', value: [{ ...note, seenAtRevision: 3 }] }] }).changes, ['note:note-a seen revision changed']);
 });
 test('M0-14 two coordinators sharing one registry reject the second writer', () => {
   const registry = SnapshotRegistry.of(project());
@@ -356,4 +360,12 @@ test('M0-14 a restored registry keeps rejecting retired revisions after a reload
   const reloaded = new DomainCoordinator(trimmed, restored);
   assert.throws(() => reloaded.execute({ expectedRevision: trimmed.revision, label: 'forge', operations: [{ type: 'updateSnapshot', designId: 'design-a', snapshot: { ...snapshot('r1'), projectorVersion: 'forged-v2' } }] }), code('SNAPSHOT_REVISION_CONFLICT'));
   assert.throws(() => SnapshotRegistry.restore([['["design-a","r1"]', '{"bad":true}']]), code('INVALID_INPUT'));
+  // Malformed JSON, reformatted keys and duplicate conflicting entries are coded rejections, not crashes or silent drops.
+  const good = SnapshotRegistry.of(project()).serialize()[0]!;
+  assert.throws(() => SnapshotRegistry.restore([['not-json', good[1]]]), code('INVALID_INPUT'));
+  assert.throws(() => SnapshotRegistry.restore([[good[0], 'not-json']]), code('INVALID_INPUT'));
+  assert.throws(() => SnapshotRegistry.restore([[JSON.stringify(['design-a', 'r1'], null, 1), good[1]]]), code('INVALID_INPUT'));
+  const other = JSON.stringify({ ...snapshot('r1'), projectorVersion: 'forged-v2' });
+  assert.throws(() => SnapshotRegistry.restore([good, [good[0], other]]), code('SNAPSHOT_REVISION_CONFLICT'));
+  assert.equal(SnapshotRegistry.restore([good, good]).serialize().length, 1);
 });

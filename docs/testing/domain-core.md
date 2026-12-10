@@ -41,7 +41,7 @@ Review fixes include excluding failed-document targets before emitting proven ed
 
 - Payload validation happens before any mutation: malformed operations raise `DomainError`, not a raw `TypeError`, and the state is unchanged (M0-12/17).
 - A preview is bound to the base revision and a random token. Replaying it, cancelling it twice, or applying it after an intervening edit fails and leaves content, revision and history untouched (M0-09/10).
-- The registry of accepted `(designId, snapshotRevision)` contents lives outside the coordinator's undo/redo history, so undo cannot launder a conflicting revision. It serializes to plain data and restores from it, and two coordinators constructed over the same registry reject a conflicting second write (M0-14).
+- The registry of accepted `(designId, snapshotRevision)` contents lives outside the coordinator's undo/redo history, so undo cannot launder a conflicting revision. It serializes to plain data and restores from it; restored input is untrusted, so malformed JSON, non-canonical keys and duplicate entries that disagree are rejected instead of being stored inert, and two coordinators constructed over the same registry reject a conflicting second write (M0-14).
 - A source update that invalidates a confirmed link downgrades it to `pending`; returning source data does not re-confirm it, and a `pending` link is retired or rebound explicitly rather than deleted (M0-03/11).
 - Every accepted command, including undo and redo, advances the revision; a command that changes no content consumes no revision and creates no undo step.
 - Returned and stored states are detached copies; mutating a returned snapshot or a constructor input does not change authority (M0-15).

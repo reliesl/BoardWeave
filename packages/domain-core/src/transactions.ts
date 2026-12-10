@@ -1,7 +1,7 @@
 import type { BoardInstance, BoardSnapshot, Connection, InstanceEndpointRef, NoteRecord, NoteTarget, ProjectState } from './model.ts';
 import { addInstance } from './identity.ts';
 import { connectionStatuses, confirmConnection } from './connections.ts';
-import { requireDomain, validateConnection, validateEndpoint, validateInstance, validateProject, validateSnapshot } from './validation.ts';
+import { DomainError, requireDomain, validateConnection, validateEndpoint, validateInstance, validateProject, validateSnapshot } from './validation.ts';
 
 // Every operation is explicit data. There is no callback, no prototype and no implicit merge.
 export type Operation =
@@ -64,6 +64,11 @@ export function canonical(value: unknown): string {
   if (Array.isArray(value)) return '[' + value.map(canonical).join(',') + ']';
   if (value !== null && typeof value === 'object') return '{' + Object.keys(value).sort().map(key => JSON.stringify(key) + ':' + canonical((value as Record<string, unknown>)[key])).join(',') + '}';
   return JSON.stringify(value);
+}
+
+// Host-supplied JSON is untrusted: a malformed byte must be a coded rejection, not a SyntaxError.
+function parseJson(text: string, label: string): unknown {
+  try { return JSON.parse(text); } catch { throw new DomainError('INVALID_INPUT', `${label} is not valid JSON`); }
 }
 // Payload shapes are checked here so a malformed command always fails as DomainError, never as TypeError.
 function checkPayload(operation: Operation): void {
@@ -140,12 +145,15 @@ export class SnapshotRegistry {
     for (const entry of entries) {
       requireDomain(Array.isArray(entry) && entry.length === 2 && typeof entry[0] === 'string' && typeof entry[1] === 'string', 'INVALID_INPUT', 'Registry entry');
       const [key, value] = entry as [string, string];
-      const parsedKey: unknown = JSON.parse(key);
-      requireDomain(Array.isArray(parsedKey) && parsedKey.length === 2 && typeof parsedKey[0] === 'string' && typeof parsedKey[1] === 'string' && parsedKey[1].length > 0, 'INVALID_INPUT', 'Registry key');
-      const snapshot: unknown = JSON.parse(value);
+      const parsedKey: unknown = parseJson(key, 'Registry key');
+      requireDomain(Array.isArray(parsedKey) && parsedKey.length === 2 && typeof parsedKey[0] === 'string' && parsedKey[1] !== undefined && typeof parsedKey[1] === 'string' && parsedKey[1].length > 0, 'INVALID_INPUT', 'Registry key');
+      // Only the canonical key is accepted: a reformatted key would otherwise be stored but never matched by check().
+      requireDomain(JSON.stringify(parsedKey) === key, 'INVALID_INPUT', 'Registry key is not canonical');
+      const snapshot: unknown = parseJson(value, 'Registry snapshot');
       validateSnapshot(snapshot);
       requireDomain(snapshot.revision === parsedKey[1], 'INVALID_INPUT', 'Registry revision');
-      registry.#entries.set(key, canonical(snapshot));
+      // Duplicates go through check()/retain() so two entries for one revision cannot silently disagree.
+      registry.retain(parsedKey[0], snapshot);
     }
     return registry;
   }
@@ -299,6 +307,7 @@ function describe(before: ProjectState, after: ProjectState): string[] {
     const previous = before.notes.find(item => item.recordId === note.recordId);
     if (!previous) { changes.push(`note:${note.recordId} added`); continue; }
     if (previous.text !== note.text) changes.push(`note:${note.recordId} text changed`);
+    if (previous.seenAtRevision !== note.seenAtRevision) changes.push(`note:${note.recordId} seen revision changed`);
     const was = new Map(previous.targets.map(item => [canonical(item.target), item.status]));
     const now = new Set<string>();
     for (const item of note.targets) {
@@ -327,6 +336,7 @@ function describe(before: ProjectState, after: ProjectState): string[] {
   for (const scheme of after.schemes) {
     const previous = before.schemes.find(item => item.schemeId === scheme.schemeId);
     if (!previous) changes.push(`scheme:${scheme.schemeId} added`);
+    else if (previous.displayName !== scheme.displayName) changes.push(`scheme:${scheme.schemeId} renamed`);
     else if (canonical(previous.placements) !== canonical(scheme.placements)) changes.push(`scheme:${scheme.schemeId} placements changed`);
   }
   for (const scheme of before.schemes) if (!after.schemes.some(item => item.schemeId === scheme.schemeId)) changes.push(`scheme:${scheme.schemeId} removed`);
