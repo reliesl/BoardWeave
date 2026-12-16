@@ -1,0 +1,12 @@
+{
+  "name": "@boardweave/studio",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "license": "GPL-3.0-only",
+  "description": "Minimal read-only host that opens snapshot data with the BoardWeave viewer",
+  "peerDependencies": {
+    "fflate": "^0.8.2",
+    "leafer-ui": "^1.9.1"
+  }
+}

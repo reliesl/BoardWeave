@@ -1,0 +1,25 @@
+// Upstream `packages/viewer` (easyeda-viewer 0.7.15, vendored verbatim) does not
+// satisfy `exactOptionalPropertyTypes` / `noUncheckedIndexedAccess`, and this app
+// imports that source directly, so the whole program is checked under the same
+// options. `strict` stays on and the app's own sources are still written to hold
+// under both extra flags; they are disabled here because they cannot be applied
+// to the vendored code without editing it.
+{
+  "compilerOptions": {
+    "target": "ES2022",
+    "module": "ESNext",
+    "moduleResolution": "bundler",
+    "lib": ["ES2022", "DOM", "DOM.Iterable"],
+    "strict": true,
+    "noUncheckedIndexedAccess": false,
+    "exactOptionalPropertyTypes": false,
+    "noEmit": true,
+    "allowImportingTsExtensions": true,
+    "verbatimModuleSyntax": true,
+    "isolatedModules": true,
+    "skipLibCheck": true,
+    "forceConsistentCasingInFileNames": true,
+    "types": []
+  },
+  "include": ["src"]
+}

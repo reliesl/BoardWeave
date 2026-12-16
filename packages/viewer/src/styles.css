@@ -1,0 +1,417 @@
+/*
+ * easyeda-viewer — layout & theming.
+ *
+ * UI chrome has two themes (light default, dark via [data-theme="dark"]);
+ * the canvas itself is theme-independent and keeps the document's native
+ * background (schematic/panel = white, PCB = dark board view) so primitives
+ * always show with the colors stored in the source file.
+ *
+ * Columns: left = doc tree over object tree, right = properties over layers.
+ * `.ev-resize` handles adjust column width, `.ev-split-h` the in-column divider.
+ */
+
+:root {
+  --ev-font: "Segoe UI", "Microsoft YaHei", system-ui, -apple-system, sans-serif;
+  --ev-radius: 8px;
+  --ev-radius-sm: 6px;
+}
+
+/* ---------- theme tokens ---------- */
+.ev-shell,
+html[data-theme="light"] {
+  --ev-bg: #eef0f3;
+  --ev-panel: #ffffff;
+  --ev-panel-2: #f2f4f7;
+  --ev-text: #23272e;
+  --ev-dim: #697079;
+  --ev-accent: #2563eb;
+  --ev-accent-text: #ffffff;
+  --ev-accent-weak: rgba(37, 99, 235, 0.12);
+  --ev-accent-line: rgba(37, 99, 235, 0.5);
+  --ev-border: #e2e5ea;
+  --ev-hover: rgba(35, 39, 46, 0.06);
+  --ev-shadow: 0 1px 2px rgba(16, 24, 40, 0.06), 0 8px 24px rgba(16, 24, 40, 0.08);
+  --ev-code-bg: #f6f7f9;
+  /* floating panel glass + control contrast (#float-left-panel) */
+  --ev-glass-strong: rgba(255, 255, 255, 0.92);
+  --ev-float-border: rgba(16, 24, 40, 0.2);
+  --ev-halo: rgba(255, 255, 255, 0.9);
+}
+.ev-shell[data-theme="dark"],
+html[data-theme="dark"] {
+  --ev-bg: #14161a;
+  --ev-panel: #1e2126;
+  --ev-panel-2: #262a31;
+  --ev-text: #d7dbe0;
+  --ev-dim: #8b929d;
+  --ev-accent: #3b9bff;
+  --ev-accent-text: #ffffff;
+  --ev-accent-weak: rgba(59, 155, 255, 0.16);
+  --ev-accent-line: rgba(59, 155, 255, 0.65);
+  --ev-border: #2e343d;
+  --ev-hover: rgba(215, 219, 224, 0.08);
+  --ev-shadow: 0 1px 2px rgba(0, 0, 0, 0.4), 0 10px 28px rgba(0, 0, 0, 0.45);
+  --ev-code-bg: #14161a;
+  /* 深色主题下悬浮面板与按钮在 PCB 黑底上要更亮一档 */
+  --ev-glass-strong: rgba(38, 42, 49, 0.94);
+  --ev-float-border: rgba(255, 255, 255, 0.28);
+  --ev-halo: rgba(20, 22, 26, 0.9);
+}
+
+* { box-sizing: border-box; }
+html, body { margin: 0; height: 100%; background: var(--ev-bg, #eef0f3); color: var(--ev-text);
+  font-family: var(--ev-font); font-size: 13px; }
+#app { height: 100%; }
+
+.ev-shell { display: flex; flex-direction: column; height: 100%; position: relative; background: var(--ev-bg); color: var(--ev-text); }
+.ev-hidden { display: none !important; }
+
+/* ---------- toolbar (icon-only) ---------- */
+.ev-toolbar {
+  display: flex; align-items: center; gap: 3px; padding: 6px 10px; min-height: 44px;
+  background: var(--ev-panel); border-bottom: 1px solid var(--ev-border); user-select: none;
+}
+.ev-brand { display: flex; align-items: center; gap: 8px; margin-right: 10px; font-weight: 600; font-size: 13px; }
+.ev-brand-logo { display: inline-flex; align-items: center; }
+.ev-brand-logo svg { display: block; }
+.ev-btn {
+  display: inline-flex; align-items: center; gap: 6px; background: transparent; color: var(--ev-text);
+  border: 1px solid transparent; border-radius: var(--ev-radius-sm); padding: 6px 9px; cursor: pointer;
+  font-size: 12.5px; font-family: inherit; line-height: 1; white-space: nowrap;
+}
+.ev-btn:hover { background: var(--ev-hover); }
+.ev-btn:active { transform: translateY(1px); }
+.ev-btn svg { opacity: 0.85; flex: none; }
+.ev-btn.ev-on { background: var(--ev-accent-weak); color: var(--ev-accent); border-color: transparent; }
+.ev-btn:disabled { opacity: 0.35; cursor: default; }
+.ev-btn:disabled:hover { background: transparent; }
+.ev-btn:disabled:active { transform: none; }
+.ev-btn-icon { padding: 7px; }
+.ev-btn-primary { background: var(--ev-accent); color: var(--ev-accent-text); border-radius: var(--ev-radius-sm); padding: 9px 16px; font-weight: 600; }
+.ev-btn-primary:hover { filter: brightness(1.08); background: var(--ev-accent); }
+.ev-btn-primary svg { opacity: 1; }
+.ev-sep { width: 1px; height: 20px; background: var(--ev-border); margin: 0 6px; flex: none; }
+
+/* editable zoom percentage — no fill of its own (user pref), just a hairline
+   border so it reads as an input next to the icon buttons */
+input.ev-zoom {
+  width: 58px; height: 27px; text-align: center; color: var(--ev-text); font-size: 12px;
+  font-variant-numeric: tabular-nums; font-family: inherit;
+  background: transparent; border: 1px solid var(--ev-border); border-radius: var(--ev-radius-sm);
+}
+input.ev-zoom:focus { outline: none; border-color: var(--ev-accent); background: transparent; }
+.ev-lang-code { font-size: 10px; font-weight: 700; opacity: 0.8; }
+/* 顶部单位切换按钮(#unit-toggle):无图标,文字直接显示当前单位(mil/mm);
+   用户反馈要"样式明显"——淡底描边常亮 + 悬停实底,与普通图标按钮区分 */
+.ev-btn-unit {
+  min-width: 44px; justify-content: center; font-size: 11px; font-weight: 700; letter-spacing: 0.02em;
+  background: var(--ev-accent-weak); color: var(--ev-accent);
+  border: 1px solid var(--ev-accent); border-radius: var(--ev-radius-sm);
+}
+.ev-btn-unit:hover { background: var(--ev-accent); color: var(--ev-accent-text); }
+.ev-title { margin-left: auto; color: var(--ev-dim); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding: 0 12px; }
+.ev-title b { color: var(--ev-text); font-weight: 600; }
+
+/* ---------- body / panels ---------- */
+.ev-body { display: flex; flex: 1; min-height: 0; position: relative; }
+
+/* 左侧面板改为悬浮玻璃卡片(#float-left-panel):不再占用布局宽度,画布铺满其
+   下方,面板外的区域可以直接看到画布;树/元件列表内部背景透明 */
+.ev-shell { --ev-left-cur: var(--ev-left-w, 252px); }
+/* 窄屏时左面板按视口收敛;面板、拖拽把手与悬浮开关都读同一个
+   --ev-left-cur,否则窗口变窄后开关会停在旧宽度位置、与面板之间留下空隙
+   (#narrow-left-gap,用户反馈) */
+@media (max-width: 800px) { .ev-shell { --ev-left-cur: min(var(--ev-left-w, 252px), max(150px, 22vw)); } }
+.ev-left {
+  position: absolute; top: 8px; bottom: 8px; left: 8px; z-index: 7;
+  width: var(--ev-left-cur, 252px); max-width: 100%; display: flex; flex-direction: column; min-width: 0;
+  border: none; background: transparent; overflow: hidden;
+}
+/* 面板高度透明,小标题/空态文字直接叠在画布上,保留同色晕影保证可读;
+ * 树行与对象行已有半透明底色,不再加晕影 —— 晕影会让字形边缘发虚
+ * (#tree-text-halo,用户反馈文档名发虚) */
+.ev-left .ev-pane-cap,
+.ev-left .ev-hint { text-shadow: 0 0 2px var(--ev-halo), 0 0 4px var(--ev-halo); }
+.ev-right {
+  width: var(--ev-right-w, 296px); flex: none; display: flex; flex-direction: column; min-width: 0;
+  background: var(--ev-panel); border-left: 1px solid var(--ev-border);
+}
+
+/* vertical drag handles that resize the columns (#30) */
+.ev-resize { flex: none; width: 5px; cursor: col-resize; z-index: 5; touch-action: none; position: relative; background: transparent; }
+.ev-resize::before { content: ''; position: absolute; left: 2px; top: 0; width: 1px; height: 100%; background: var(--ev-border); pointer-events: none; }
+.ev-resize:hover::before, .ev-resize.ev-split-active::before { background: var(--ev-accent-weak); }
+/* 悬浮左面板的拖拽把手贴在卡片右缘(不占布局宽度,不画分隔线) */
+.ev-body > .ev-resize[data-side="left"] {
+  position: absolute; top: 8px; bottom: 8px; z-index: 8;
+  left: calc(8px + var(--ev-left-cur, 252px) - 3px);
+  width: 8px;
+}
+.ev-body > .ev-resize[data-side="left"]::before { display: none; }
+
+/* stacked panes + horizontal divider (#5/#6) */
+.ev-pane { display: flex; flex-direction: column; min-height: 0; overflow: hidden; }
+.ev-pane-tree { flex: 1 1 55%; }
+.ev-pane-objects { flex: 1 1 45%; border-top: 1px solid transparent; }
+.ev-pane-cap {
+  flex: none; padding: 7px 10px 4px; font-size: 11px; font-weight: 700; letter-spacing: 0.04em;
+  color: var(--ev-dim); text-transform: uppercase; user-select: none;
+}
+.ev-pane-inner { flex: 1; overflow: auto; min-height: 0; padding: 0 6px 6px; }
+.ev-split { flex: none; height: 5px; cursor: row-resize; z-index: 5; touch-action: none; position: relative; background: transparent; }
+.ev-split::before { content: ''; position: absolute; top: 2px; left: 0; width: 100%; height: 1px; background: var(--ev-border); pointer-events: none; }
+.ev-split:hover::before, .ev-split.ev-split-active::before { background: var(--ev-accent); }
+
+.ev-search {
+  width: 100%; height: 26px; margin: 2px 0 6px; padding: 0 8px; font-family: inherit; font-size: 12px;
+  color: var(--ev-text); background: var(--ev-glass-strong); border: 1px solid var(--ev-border); border-radius: var(--ev-radius-sm);
+  position: sticky; top: 0; z-index: 2;
+  backdrop-filter: blur(6px);
+}
+.ev-search:focus { outline: none; border-color: var(--ev-accent); background: var(--ev-panel); }
+
+/* ---------- measure overlay (#measure) ---------- */
+/* screen-space rulers + crosshair, painted above the leafer canvas; the
+   canvas itself never intercepts input (zoom/pan keep working) */
+.ev-measure-layer { position: absolute; inset: 0; z-index: 4; pointer-events: none; }
+/* crosshair cursor while measuring, leafer may style its own canvas */
+.ev-canvas.ev-measure, .ev-canvas.ev-measure * { cursor: crosshair !important; }
+
+/* ---------- document tree ---------- */
+.ev-tree, .ev-tree ul { list-style: none; margin: 0; padding: 0; }
+.ev-tree ul { padding-left: 15px; }
+.ev-tree-row {
+  display: flex; align-items: center; gap: 2px; padding: 3px 6px; cursor: default; white-space: nowrap;
+  border-radius: var(--ev-radius-sm); color: var(--ev-text);
+}
+.ev-tree-row:hover { background: var(--ev-hover); }
+.ev-tree-row.ev-openable { cursor: pointer; }
+.ev-tree-row.ev-active { background: var(--ev-accent); color: var(--ev-accent-text); }
+.ev-tree-row.ev-active .ev-twisty, .ev-tree-row.ev-active .ev-tree-ico { color: inherit; opacity: 0.9; }
+.ev-tree-label { overflow: hidden; text-overflow: ellipsis; }
+.ev-twisty {
+  display: grid; place-items: center; width: 16px; height: 16px; flex: none;
+  color: var(--ev-dim); cursor: pointer; transition: transform 0.12s ease;
+}
+.ev-twisty.ev-open { transform: rotate(90deg); }
+.ev-twisty-leaf { cursor: default; visibility: hidden; }
+.ev-tree-ico { display: inline-flex; align-items: center; color: var(--ev-dim); flex: none; }
+.ev-tree-ico.ev-tint-sch { color: #2563eb; }
+.ev-tree-ico.ev-tint-pcb { color: #0d9488; }
+.ev-tree-ico.ev-tint-panel { color: #d97706; }
+.ev-tree-ico.ev-tint-sim { color: #9333ea; }
+.ev-tree-ico.ev-tint-lib { color: #64748b; }
+.ev-tree-row.ev-active .ev-tree-ico { color: inherit; }
+
+/* ---------- object tree (grouped by type, #4/#21) ---------- */
+.ev-objlist { list-style: none; margin: 0; padding: 0; }
+.ev-obj-group {
+  display: flex; align-items: center; gap: 5px; padding: 5px 6px; cursor: pointer; user-select: none;
+  color: var(--ev-dim); font-size: 11.5px; font-weight: 700; border-radius: var(--ev-radius-sm);
+}
+.ev-obj-group:hover { background: var(--ev-hover); color: var(--ev-text); }
+.ev-obj-group svg { transition: transform 0.12s ease; }
+.ev-obj-group:not(.ev-closed) svg { transform: rotate(90deg); }
+.ev-obj-group em { margin-left: auto; font-style: normal; font-weight: 500; opacity: 0.7; font-size: 11px; }
+.ev-objlist .ev-obj-row {
+  padding: 3px 8px 3px 24px; border-left: 3px solid transparent; cursor: pointer; white-space: nowrap;
+  overflow: hidden; text-overflow: ellipsis; border-radius: 0 var(--ev-radius-sm) var(--ev-radius-sm) 0;
+  font-variant-numeric: tabular-nums;
+}
+.ev-obj-row:hover { background: var(--ev-hover); }
+.ev-obj-row.ev-active { background: var(--ev-accent-weak); border-left-color: var(--ev-accent); color: var(--ev-accent); }
+
+/* ---------- layer list (eye toggles, #19) ---------- */
+.ev-layer-row { display: flex; align-items: center; gap: 7px; padding: 3px 4px 3px 18px; border-radius: var(--ev-radius-sm); opacity: 0.7; cursor: pointer; }
+/* 图层分组头(#layer-group):折叠三角 + 批量显隐 + 组名,行向右缩进一级 */
+.ev-layer-group { display: flex; align-items: center; gap: 4px; padding: 3px 4px; margin-top: 3px; border-radius: var(--ev-radius-sm); cursor: default; user-select: none; font-weight: 700; font-size: 11.5px; color: var(--ev-dim); }
+.ev-layer-group:hover { background: var(--ev-hover); color: var(--ev-text); }
+.ev-layer-group .ev-twisty { cursor: pointer; }
+.ev-layer-group em { font-style: normal; font-weight: 500; opacity: 0.7; }
+.ev-layer-row:hover { background: var(--ev-hover); }
+.ev-layer-row.ev-active { background: var(--ev-hover); box-shadow: inset 2px 0 0 var(--ev-accent, #4a9eff); opacity: 1; }
+.ev-layer-row.ev-on { opacity: 1; }
+.ev-layer-row.ev-off { color: var(--ev-dim); opacity: 0.55; }
+.ev-layer-head { display: flex; align-items: center; gap: 7px; padding: 2px 4px 5px; margin-bottom: 2px; border-bottom: 1px solid var(--ev-border); color: var(--ev-dim); font-size: 11px; }
+.ev-layer-head:hover { background: transparent; }
+.ev-layer-eye { padding: 3px 7px; min-width: 28px; justify-content: center; }
+.ev-layer-eye svg { color: var(--ev-text); }
+.ev-layer-eye.ev-off svg { color: var(--ev-dim); }
+.ev-layer-swatch { width: 12px; height: 12px; border-radius: 3px; border: 1px solid rgba(0, 0, 0, 0.25); flex: none; }
+.ev-layer-name { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ev-layer-row em { font-style: normal; color: var(--ev-dim); font-size: 11px; }
+
+/* ---------- canvas ---------- */
+.ev-canvas { flex: 1; min-width: 0; background: #f5f6f7; position: relative; touch-action: none; }
+
+/* 面板 / 工具栏开关悬浮在画布上(#float-panel-toggles):顶部工具栏或左右面板
+   隐藏后,这些按钮仍留在画布顶部两角,保证随时可以恢复显示。
+   左面板展开时整组按钮跟随卡片右缘,不压住悬浮面板(#float-left-panel) */
+.ev-float-toggles { position: absolute; top: 8px; z-index: 8; display: flex; gap: 4px; }
+.ev-float-left { left: 8px; flex-direction: column; }
+.ev-shell.ev-left-open .ev-float-left { left: calc(16px + var(--ev-left-cur, 252px)); }
+.ev-float-right { right: 8px; }
+/* 悬浮按钮:无填充,只用轮廓 + 阴影定位;激活态 = 蓝色图标 + 浅蓝轮廓
+   (#float-btn-style);具体图标颜色随画布明暗自适应(见下方 ev-canvas-dark) */
+.ev-canvas .ev-float-btn {
+  background: transparent; border: 1px solid var(--ev-float-border);
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.3);
+  color: var(--ev-text);
+}
+.ev-canvas .ev-float-btn:hover { background: var(--ev-hover); }
+.ev-canvas .ev-float-btn.ev-on {
+  background: transparent; border-color: var(--ev-accent-line); color: var(--ev-accent);
+}
+.ev-canvas .ev-float-btn.ev-on:hover { background: var(--ev-accent-weak); }
+
+/* 透明左栏的配色跟随"画布底色"而不是 UI 主题(#canvas-adaptive-chrome):
+   白色图纸上用深色文字/浅色晕影,PCB 黑底上用浅色文字/深色晕影 */
+.ev-shell.ev-canvas-light .ev-left { color: #23272e; --ev-halo: rgba(255, 255, 255, 0.9); }
+.ev-shell.ev-canvas-light .ev-left .ev-pane-cap { color: #697079; }
+.ev-shell.ev-canvas-light .ev-left .ev-tree-row:not(.ev-active),
+.ev-shell.ev-canvas-light .ev-left .ev-obj-row:not(.ev-active),
+.ev-shell.ev-canvas-light .ev-left .ev-hint { color: #23272e; }
+.ev-shell.ev-canvas-light .ev-left .ev-tree-row:not(.ev-active),
+.ev-shell.ev-canvas-light .ev-left .ev-obj-row:not(.ev-active),
+.ev-shell.ev-canvas-light .ev-left .ev-obj-group { background: rgba(255, 255, 255, 0.86); }
+.ev-shell.ev-canvas-light .ev-left .ev-tree-row:not(.ev-active):hover,
+.ev-shell.ev-canvas-light .ev-left .ev-obj-row:not(.ev-active):hover,
+.ev-shell.ev-canvas-light .ev-left .ev-obj-group:hover { background: rgba(255, 255, 255, 0.96); }
+.ev-shell.ev-canvas-dark .ev-left .ev-tree-row:not(.ev-active),
+.ev-shell.ev-canvas-dark .ev-left .ev-obj-row:not(.ev-active),
+.ev-shell.ev-canvas-dark .ev-left .ev-obj-group { background: rgba(20, 24, 30, 0.78); }
+.ev-shell.ev-canvas-dark .ev-left .ev-tree-row:not(.ev-active):hover,
+.ev-shell.ev-canvas-dark .ev-left .ev-obj-row:not(.ev-active):hover,
+.ev-shell.ev-canvas-dark .ev-left .ev-obj-group:hover { background: rgba(32, 38, 46, 0.9); }
+.ev-shell.ev-canvas-light .ev-left .ev-search { background: rgba(255, 255, 255, 0.92); color: #23272e; border-color: rgba(16, 24, 40, 0.18); }
+.ev-shell.ev-canvas-light .ev-left .ev-search:focus { background: #ffffff; }
+.ev-shell.ev-canvas-light .ev-canvas .ev-float-btn { color: #23272e; border-color: rgba(16, 24, 40, 0.25); }
+.ev-shell.ev-canvas-light .ev-canvas .ev-float-btn.ev-on { color: #2563eb; border-color: rgba(37, 99, 235, 0.5); }
+
+.ev-shell.ev-canvas-dark .ev-left { color: #e8ebf0; --ev-halo: rgba(10, 12, 16, 0.85); }
+.ev-shell.ev-canvas-dark .ev-left .ev-pane-cap { color: #a7b0bc; }
+.ev-shell.ev-canvas-dark .ev-left .ev-tree-row:not(.ev-active),
+.ev-shell.ev-canvas-dark .ev-left .ev-obj-row:not(.ev-active),
+.ev-shell.ev-canvas-dark .ev-left .ev-hint { color: #e8ebf0; }
+.ev-shell.ev-canvas-dark .ev-left .ev-search { background: rgba(22, 25, 30, 0.92); color: #e8ebf0; border-color: rgba(255, 255, 255, 0.2); }
+.ev-shell.ev-canvas-dark .ev-left .ev-search:focus { background: rgba(28, 32, 38, 0.98); }
+.ev-shell.ev-canvas-dark .ev-left .ev-split::before { background: rgba(255, 255, 255, 0.16); }
+.ev-shell.ev-canvas-dark .ev-canvas .ev-float-btn { color: #e8ebf0; border-color: rgba(255, 255, 255, 0.3); }
+.ev-shell.ev-canvas-dark .ev-canvas .ev-float-btn.ev-on { color: #6fb6ff; border-color: rgba(111, 182, 255, 0.65); }
+/* document backgrounds (sch white / pcb dark) are painted by the leafer scene
+   itself (leafer.fill, set on doc open) — see shell.ts openNode (#bg-flash) */
+
+/* ---------- welcome / drop zone (#16) ---------- */
+.ev-welcome {
+  position: absolute; inset: 0; z-index: 6; display: flex; align-items: center; justify-content: center;
+  background: var(--ev-bg); padding: 24px; overflow: auto;
+}
+.ev-wz {
+  width: min(560px, 92%); display: flex; flex-direction: column; align-items: center; text-align: center;
+  background: var(--ev-panel); border: 2px dashed var(--ev-border); border-radius: 16px;
+  padding: 44px 40px 32px; box-shadow: var(--ev-shadow); transition: border-color 0.15s ease, background 0.15s ease;
+}
+.ev-wz.ev-dragover { border-color: var(--ev-accent); background: var(--ev-accent-weak); }
+.ev-wz.ev-dragover .ev-wz-ico { transform: translateY(-4px) scale(1.06); }
+/* welcome logo: the same wide brand mark as the toolbar logo — no tile behind it */
+.ev-wz-ico {
+  display: inline-flex; align-items: center; margin-bottom: 16px; transition: transform 0.18s ease;
+}
+/* no blur/glow on the mark (user pref) */
+.ev-wz h2 { margin: 0 0 8px; font-size: 19px; font-weight: 650; }
+.ev-wz p { margin: 0 0 4px; color: var(--ev-dim); font-size: 13px; line-height: 1.7; }
+.ev-wz-ext { font-size: 12px !important; color: var(--ev-dim); opacity: 0.85; margin-bottom: 26px !important; }
+.ev-wz-btns { display: flex; gap: 12px; flex-wrap: wrap; justify-content: center; }
+.ev-btn-secondary {
+  background: var(--ev-panel-2); color: var(--ev-text); border: 1px solid var(--ev-border);
+  border-radius: var(--ev-radius-sm); padding: 9px 16px; font-weight: 600;
+}
+.ev-btn-secondary:hover { background: var(--ev-hover); border-color: color-mix(in srgb, var(--ev-dim) 45%, transparent); }
+.ev-wz-foot { width: 100%; margin-top: 28px; padding-top: 14px; border-top: 1px solid var(--ev-border); }
+.ev-wz-or { color: var(--ev-dim); font-size: 12px; margin: 0 !important; }
+
+/* app-wide drop overlay */
+.ev-drop-mask {
+  position: absolute; inset: 0; z-index: 50; display: flex; align-items: center; justify-content: center;
+  background: color-mix(in srgb, var(--ev-bg) 72%, transparent); backdrop-filter: blur(2px);
+  pointer-events: none;
+}
+.ev-drop-pill {
+  display: flex; align-items: center; gap: 12px; background: var(--ev-panel); color: var(--ev-text);
+  border: 2px solid var(--ev-accent); border-radius: 999px; padding: 14px 26px; font-size: 15px; font-weight: 600;
+  box-shadow: var(--ev-shadow);
+}
+.ev-drop-pill svg { color: var(--ev-accent); }
+
+/* ---------- busy overlay (#loading) ---------- */
+/* parse + doc render block the main thread, so this must reach the screen
+   BEFORE the work starts — the shell yields two animation frames after
+   showing it; it covers the whole shell (project load and SCH→PCB switches) */
+.ev-loading {
+  position: absolute; inset: 0; z-index: 60; display: flex; align-items: center; justify-content: center;
+  background: color-mix(in srgb, var(--ev-bg) 62%, transparent); backdrop-filter: blur(2px);
+}
+.ev-loading-box {
+  display: flex; flex-direction: column; align-items: center; gap: 14px;
+  background: var(--ev-panel); border: 1px solid var(--ev-border); border-radius: 14px;
+  padding: 26px 42px; box-shadow: var(--ev-shadow);
+  color: var(--ev-dim); font-size: 13px;
+}
+.ev-loading-spin {
+  width: 26px; height: 26px; border-radius: 50%;
+  border: 3px solid var(--ev-accent-weak); border-top-color: var(--ev-accent);
+  animation: ev-spin 0.8s linear infinite;
+}
+@keyframes ev-spin { to { transform: rotate(360deg); } }
+
+/* ---------- properties ---------- */
+.ev-props { flex: 1 1 auto; overflow: auto; min-height: 0; padding: 12px; }
+.ev-props-head { font-weight: 650; font-size: 14px; margin-bottom: 8px; word-break: break-all; }
+.ev-props-table { width: 100%; border-collapse: collapse; table-layout: fixed; }
+.ev-props-table td { padding: 3px 6px; border-bottom: 1px solid var(--ev-border); vertical-align: top; word-break: break-all; }
+.ev-props-table tr:hover td { background: var(--ev-hover); }
+/* key and value columns are equal width (#props-1:1) */
+.ev-props-table .ev-k { color: var(--ev-dim); width: 50%; }
+.ev-props-table .ev-v { width: 50%; }
+/* long values clamp to two lines; the full text lives in the cell's title tooltip */
+.ev-props-table .ev-vtext { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere; }
+/* object-valued attributes render as an indented key/value hierarchy */
+.ev-props-table .ev-obj { font-size: 12px; }
+.ev-props-table .ev-obj-row { padding: 1px 0; }
+.ev-props-table .ev-obj-k { color: var(--ev-dim); margin-right: 6px; }
+.ev-props-table .ev-obj-row > .ev-obj { margin-left: 3px; padding-left: 9px; border-left: 1px solid var(--ev-border); }
+.ev-props-color { display: inline-block; width: 10px; height: 10px; border-radius: 3px; margin-right: 5px; vertical-align: -1px; border: 1px solid rgba(0,0,0,.2); }
+
+/* ---------- status bar ---------- */
+.ev-status {
+  display: flex; align-items: center; gap: 18px;
+  padding: 5px 12px; background: var(--ev-panel); border-top: 1px solid var(--ev-border);
+  color: var(--ev-dim); font-size: 12px; white-space: nowrap; overflow: hidden;
+}
+/* bottom-left live cursor position (document mil) */
+.ev-status-pos {
+  flex: none; min-width: 24ch; font-variant-numeric: tabular-nums;
+  color: var(--ev-dim);
+}
+.ev-status-msg { flex: 1 1 auto; overflow: hidden; text-overflow: ellipsis; }
+/* app version pinned to the bottom-right corner (#status-version) */
+.ev-status-ver {
+  flex: none; color: var(--ev-dim); font-variant-numeric: tabular-nums;
+  padding-left: 12px; user-select: none;
+}
+.ev-status.ev-err .ev-status-msg { color: #d92d20; }
+
+/* device "no graphics" hint shown on the canvas instead of stale content */
+.ev-device-note {
+  position: absolute; inset: 0; display: flex; align-items: center; justify-content: center;
+  color: var(--ev-dim); font-size: 14px; pointer-events: none;
+}
+
+.ev-hint { color: var(--ev-dim); padding: 12px; line-height: 1.6; }
+.ev-hl { background: var(--ev-accent-weak); color: inherit; border-radius: 2px; }
+
+/* ---------- scrollbars ---------- */
+.ev-shell ::-webkit-scrollbar { width: 10px; height: 10px; }
+.ev-shell ::-webkit-scrollbar-thumb { background: color-mix(in srgb, var(--ev-dim) 35%, transparent); border-radius: 6px; border: 3px solid transparent; background-clip: content-box; }
+.ev-shell ::-webkit-scrollbar-thumb:hover { background-color: color-mix(in srgb, var(--ev-dim) 60%, transparent); }
+.ev-shell ::-webkit-scrollbar-track { background: transparent; }

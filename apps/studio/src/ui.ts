@@ -1,0 +1,591 @@
+/**
+ * DOM rendering for the minimal studio.
+ *
+ * The page is built once (skeleton, controls, layout), then `render()` rewrites
+ * only the parts that depend on state. No framework, no virtual DOM: every list
+ * is rebuilt from the `StudioView` the state machine produces, so what is shown
+ * is exactly what the state machine decided.
+ *
+ * All text is Simplified Chinese; every value that is unknown is written as
+ * 未知 / 缺失 / 空 rather than shown as a blank cell or a dash.
+ */
+
+import { errorMessage, HIGHLIGHT_RULE_TEXT } from './studio.ts';
+import type { Studio, StudioView, StudioStatus } from './studio.ts';
+
+/** The C4 limitation, stated permanently: it is not fixed in this version. */
+const C4_BANNER_TEXT =
+  '已知限制（C4）：按器件本体范围定位会裁掉框外位号与周边电路，本版本不修复。';
+
+/** Purpose the page states about itself; it is a read-only local viewer. */
+const PURPOSE_TEXT =
+  '本页是只读快照查看器：所选文件夹仅在本页内存中读取，不会上传、不会写入任何服务。';
+
+function el<K extends keyof HTMLElementTagNameMap>(
+  tag: K,
+  className?: string,
+  text?: string,
+): HTMLElementTagNameMap[K] {
+  const node = document.createElement(tag);
+  if (className !== undefined) node.className = className;
+  if (text !== undefined) node.textContent = text;
+  return node;
+}
+
+function section(title: string, hint?: string): { root: HTMLElement; body: HTMLElement } {
+  const root = el('section', 'panel');
+  const head = el('div', 'panel-head');
+  head.append(el('h2', 'panel-title', title));
+  if (hint !== undefined) head.append(el('span', 'panel-hint', hint));
+  const body = el('div', 'panel-body');
+  root.append(head, body);
+  return { root, body };
+}
+
+function chip(text: string, kind: string): HTMLElement {
+  return el('span', `chip chip-${kind}`, text);
+}
+
+/** A labelled value row; the value is always stated, never left blank. */
+function field(label: string, value: unknown): HTMLElement {
+  const row = el('div', 'field');
+  row.append(el('span', 'field-label', label));
+  const text = value === null || value === undefined || value === '' ? '未知' : String(value);
+  row.append(el('span', 'field-value', text));
+  return row;
+}
+
+/**
+ * Builds the state machine on the canvas host this class owns.
+ *
+ * The page has to exist before `createViewer` can attach to it, and the state
+ * machine owns the viewer, so the UI hands its own host to the factory instead
+ * of receiving an already-built `Studio`.
+ */
+export type StudioFactory = (viewerHost: HTMLElement) => Studio;
+
+export class StudioUi {
+  private readonly studio: Studio;
+  private readonly root: HTMLElement;
+
+  private readonly input: HTMLInputElement;
+  private readonly dropZone: HTMLElement;
+  private readonly reloadButton: HTMLButtonElement;
+  private readonly filterInput: HTMLInputElement;
+  private readonly locateButton: HTMLButtonElement;
+  private readonly clearButton: HTMLButtonElement;
+
+  private readonly statusLine: HTMLElement;
+  private readonly coverageChip: HTMLElement;
+  private readonly revisionText: HTMLElement;
+  private readonly totalsText: HTMLElement;
+  private readonly originText: HTMLElement;
+  private readonly selectionLine: HTMLElement;
+  private readonly noticeLine: HTMLElement;
+
+  private readonly documentList: HTMLElement;
+  private readonly deviceList: HTMLElement;
+  private readonly deviceSummary: HTMLElement;
+  private readonly detailBody: HTMLElement;
+  private readonly diagnosticsBody: HTMLElement;
+  private readonly notesBody: HTMLElement;
+  private readonly problemsBody: HTMLElement;
+  private readonly skippedBody: HTMLElement;
+  private readonly viewerHost: HTMLElement;
+
+  constructor(factory: StudioFactory, mount: HTMLElement) {
+    this.root = mount;
+
+    // ---- top bar: title, purpose, banner ----
+    const header = el('header', 'topbar');
+    const titles = el('div', 'topbar-titles');
+    titles.append(el('h1', 'app-title', 'BoardWeave 只读工作室'));
+    titles.append(el('p', 'app-purpose', PURPOSE_TEXT));
+    header.append(titles);
+
+    const controls = el('div', 'topbar-controls');
+    const label = el('label', 'file-label');
+    label.append(el('span', 'file-label-text', '选择文件夹'));
+    this.input = el('input');
+    this.input.type = 'file';
+    this.input.multiple = true;
+    this.input.setAttribute('webkitdirectory', '');
+    this.input.setAttribute('directory', '');
+    this.input.className = 'file-input';
+    this.input.setAttribute('aria-label', '选择包含工程文档的文件夹');
+    label.append(this.input);
+    controls.append(label);
+
+    this.reloadButton = el('button', 'button', '重新载入');
+    this.reloadButton.type = 'button';
+    this.reloadButton.title = '重新读取文件夹并重建快照（先前的选择会失效）';
+    this.reloadButton.disabled = true;
+    controls.append(this.reloadButton);
+
+    this.clearButton = el('button', 'button button-quiet', '清空高亮');
+    this.clearButton.type = 'button';
+    this.clearButton.disabled = true;
+    controls.append(this.clearButton);
+
+    this.locateButton = el('button', 'button button-primary', '定位');
+    this.locateButton.type = 'button';
+    this.locateButton.title = '打开该文档、按位号高亮并缩放到该器件（会裁掉框外内容）';
+    this.locateButton.disabled = true;
+    controls.append(this.locateButton);
+    header.append(controls);
+    this.root.append(header);
+
+    // ---- the permanent C4 banner ----
+    const banner = el('div', 'banner banner-limit');
+    banner.setAttribute('role', 'note');
+    banner.append(el('span', 'banner-tag', '已知限制'));
+    banner.append(el('span', 'banner-text', C4_BANNER_TEXT));
+    this.root.append(banner);
+
+    // ---- drop zone ----
+    this.dropZone = el('div', 'dropzone');
+    this.dropZone.setAttribute('tabindex', '0');
+    this.dropZone.setAttribute('role', 'button');
+    this.dropZone.append(el('p', 'dropzone-title', '把工程文件夹拖到这里，或使用上方的「选择文件夹」'));
+    this.dropZone.append(
+      el(
+        'p',
+        'dropzone-hint',
+        '支持包含 .epro2 / .eprj3 工程的文件夹；只有 .esch2 与 .epcb2 文档会进入快照。文件只在本页内存中读取。',
+      ),
+    );
+    this.root.append(this.dropZone);
+
+    // ---- summary strip ----
+    const summary = el('div', 'summary');
+    const summaryTop = el('div', 'summary-row');
+    this.coverageChip = chip('未知（尚未载入快照）', 'unknown');
+    summaryTop.append(el('span', 'summary-label', '覆盖状态'), this.coverageChip);
+    summary.append(summaryTop);
+    this.revisionText = el('p', 'summary-line', '修订：缺失（尚未载入快照）');
+    this.totalsText = el('p', 'summary-line', '合计：缺失（尚未载入快照）');
+    this.originText = el('p', 'summary-line', '来源：未知（尚未载入快照）');
+    summary.append(this.revisionText, this.totalsText, this.originText);
+    this.statusLine = el('p', 'status status-info', '');
+    this.statusLine.setAttribute('role', 'status');
+    this.statusLine.setAttribute('aria-live', 'polite');
+    this.selectionLine = el('p', 'selection-line', '尚无选择。');
+    this.noticeLine = el('p', 'notice-line', '');
+    summary.append(this.statusLine, this.selectionLine, this.noticeLine);
+    this.root.append(summary);
+
+    // ---- main three-column layout ----
+    const main = el('div', 'layout');
+
+    // left: documents
+    const docs = section('文档', '快照中的文档与覆盖状态');
+    this.documentList = el('ul', 'doc-list');
+    docs.body.append(this.documentList);
+    main.append(docs.root);
+
+    // middle: viewer
+    const viewerPanel = el('section', 'panel panel-viewer');
+    const viewerHead = el('div', 'panel-head');
+    viewerHead.append(el('h2', 'panel-title', '画布'));
+    viewerHead.append(el('span', 'panel-hint', HIGHLIGHT_RULE_TEXT));
+    viewerPanel.append(viewerHead);
+    this.viewerHost = el('div', 'viewer-host');
+    this.viewerHost.id = 'viewer-host';
+    viewerPanel.append(this.viewerHost);
+    main.append(viewerPanel);
+
+    // right: device tree + details + diagnostics
+    const right = el('div', 'right-column');
+
+    const devices = section('器件', '按文档分组；点击一行执行选择校验');
+    const filterRow = el('div', 'filter-row');
+    this.filterInput = el('input', 'filter-input');
+    this.filterInput.type = 'search';
+    this.filterInput.placeholder = '按位号或器件标识筛选';
+    this.filterInput.setAttribute('aria-label', '按位号或器件标识筛选');
+    filterRow.append(this.filterInput);
+    this.deviceSummary = el('p', 'device-summary', '尚无器件。');
+    devices.body.append(filterRow, this.deviceSummary);
+    this.deviceList = el('div', 'device-groups');
+    devices.body.append(this.deviceList);
+    right.append(devices.root);
+
+    const detail = section('选中器件的引脚', '缺失、空与未知分开显示');
+    this.detailBody = el('div', 'detail-body');
+    detail.body.append(this.detailBody);
+    right.append(detail.root);
+
+    const diagnostics = section('诊断', '每篇文档的解析计数与跳过原因');
+    this.diagnosticsBody = el('div', 'diagnostics-body');
+    diagnostics.body.append(this.diagnosticsBody);
+    right.append(diagnostics.root);
+
+    const notes = section('覆盖说明', '快照自己报告的覆盖问题');
+    this.notesBody = el('div', 'notes-body');
+    notes.body.append(this.notesBody);
+    right.append(notes.root);
+
+    const problems = section('转换问题', '转换器报告的问题原文');
+    this.problemsBody = el('ul', 'problems-body');
+    problems.body.append(this.problemsBody);
+    right.append(problems.root);
+
+    const skipped = section('未纳入快照的文件', '存在但无法成为快照文档');
+    this.skippedBody = el('ul', 'skipped-body');
+    skipped.body.append(this.skippedBody);
+    right.append(skipped.root);
+
+    main.append(right);
+    this.root.append(main);
+
+    // The canvas host now exists, so the state machine (and the viewer it owns)
+    // can be created on it exactly once.
+    this.studio = factory(this.viewerHost);
+
+    // ---- wiring ----
+    this.input.addEventListener('change', () => {
+      const files = this.input.files;
+      if (files === null) return;
+      void this.studio.openFromPicker(files);
+      // Allow re-picking the same folder after a reload.
+      this.input.value = '';
+    });
+
+    this.reloadButton.addEventListener('click', () => {
+      this.input.click();
+    });
+
+    this.dropZone.addEventListener('click', () => {
+      this.input.click();
+    });
+    this.dropZone.addEventListener('keydown', (event) => {
+      if (event.key === 'Enter' || event.key === ' ') {
+        event.preventDefault();
+        this.input.click();
+      }
+    });
+
+    const prevent = (event: DragEvent): void => {
+      event.preventDefault();
+      event.stopPropagation();
+    };
+    this.dropZone.addEventListener('dragover', (event) => {
+      prevent(event);
+      this.dropZone.classList.add('dropzone-active');
+      if (event.dataTransfer !== null) event.dataTransfer.dropEffect = 'copy';
+    });
+    this.dropZone.addEventListener('dragleave', (event) => {
+      prevent(event);
+      this.dropZone.classList.remove('dropzone-active');
+    });
+    this.dropZone.addEventListener('drop', (event) => {
+      prevent(event);
+      this.dropZone.classList.remove('dropzone-active');
+      const transfer = event.dataTransfer;
+      if (transfer === null) {
+        this.studio.setDeviceFilter(this.studio.view().deviceFilter);
+        return;
+      }
+      void this.studio.openFromDrop(transfer.items);
+    });
+
+    // Dropping anywhere on the page is the same action, so a missed drop zone
+    // does not open the file in a new tab.
+    for (const type of ['dragover', 'drop'] as const) {
+      window.addEventListener(type, (event) => {
+        if (event.dataTransfer === null) return;
+        event.preventDefault();
+      });
+    }
+
+    this.filterInput.addEventListener('input', () => {
+      this.studio.setDeviceFilter(this.filterInput.value);
+    });
+
+    this.locateButton.addEventListener('click', () => {
+      // `locate` handles its own failures and reports them in the status line;
+      // a rejected promise here would only duplicate that message.
+      void this.studio.locate();
+    });
+
+    this.clearButton.addEventListener('click', () => {
+      this.studio.clearSelection();
+    });
+
+    this.studio.onChange = () => this.render();
+    this.render();
+  }
+
+  /** The element the viewer is created on; must exist before `createViewer`. */
+  get mountPoint(): HTMLElement {
+    return this.viewerHost;
+  }
+
+  render(): void {
+    const view = this.studio.view();
+    this.renderStatus(view);
+    this.renderDocuments(view);
+    this.renderDevices(view);
+    this.renderDetail(view);
+    this.renderDiagnostics(view);
+    this.renderNotes(view);
+    this.renderProblems(view);
+    this.renderSkipped(view);
+
+    this.reloadButton.disabled = view.busy;
+    this.locateButton.disabled = view.busy || !view.canLocate;
+    this.clearButton.disabled = view.busy || !view.canClear;
+    this.filterInput.disabled = !view.hasSnapshot;
+    if (this.filterInput.value !== view.deviceFilter && document.activeElement !== this.filterInput) {
+      this.filterInput.value = view.deviceFilter;
+    }
+  }
+
+  private renderStatus(view: StudioView): void {
+    this.statusLine.className = `status status-${statusKind(view.status)}`;
+    this.statusLine.textContent = view.status.text;
+    this.selectionLine.textContent = view.selectionText;
+
+    this.coverageChip.textContent = view.coverageText;
+    this.coverageChip.className = `chip chip-${view.coverageKind}`;
+
+    this.revisionText.textContent = `修订：${view.revisionText}`;
+    this.totalsText.textContent = `合计：${view.totalsText}`;
+    this.originText.textContent = `来源：${view.originText}`;
+
+    const notices: string[] = [];
+    if (view.emptyDocumentsText !== '') notices.push(view.emptyDocumentsText);
+    this.noticeLine.textContent = notices.join(' ');
+    this.noticeLine.hidden = notices.length === 0;
+  }
+
+  private renderDocuments(view: StudioView): void {
+    this.documentList.replaceChildren();
+    if (view.documents.length === 0) {
+      const empty = el('li', 'empty', '文档列表为空（尚未载入快照）。');
+      this.documentList.append(empty);
+      return;
+    }
+    for (const document of view.documents) {
+      const item = el('li', 'doc-item');
+      if (document.active) item.classList.add('doc-item-active');
+
+      const button = el('button', 'doc-button');
+      button.type = 'button';
+      button.disabled = !document.openable;
+      if (!document.openable) {
+        button.title = '查看器中没有该文档的可渲染节点；数据仍列在此处。';
+      }
+
+      const head = el('div', 'doc-head');
+      head.append(el('span', 'doc-title', document.label));
+      head.append(chip(document.badge, document.badgeKind));
+      button.append(head);
+
+      const meta = el('div', 'doc-meta');
+      meta.append(el('span', 'doc-type', document.docTypeText));
+      meta.append(el('span', 'doc-sep', '·'));
+      meta.append(el('span', 'doc-devices', document.deviceCountText));
+      button.append(meta);
+
+      button.append(el('div', 'doc-state', `状态：${document.stateText}`));
+      button.append(el('div', 'doc-notes', `覆盖：${document.noteText}`));
+      if (!document.openable) button.append(el('div', 'doc-warn', '不可在画布中渲染'));
+
+      button.addEventListener('click', () => {
+        this.studio.openDocument(document.documentId);
+      });
+
+      item.append(button);
+      this.documentList.append(item);
+    }
+  }
+
+  private renderDevices(view: StudioView): void {
+    this.deviceList.replaceChildren();
+    if (!view.hasSnapshot) {
+      this.deviceSummary.textContent = '尚无器件（尚未载入快照）。';
+      return;
+    }
+    if (view.deviceGroups.length === 0) {
+      this.deviceSummary.textContent =
+        '没有已解析的文档，因此没有器件列表。器件数量为未知，不代表 0 个器件。';
+      return;
+    }
+
+    let rendered = 0;
+    for (const group of view.deviceGroups) {
+      rendered += group.devices.length;
+    }
+    this.deviceSummary.textContent =
+      view.deviceFilter.trim() === ''
+        ? `共显示 ${rendered} 个器件，分布在 ${view.deviceGroups.length} 篇已解析文档中。`
+        : `筛选「${view.deviceFilter}」命中 ${rendered} 个器件。`;
+
+    for (const group of view.deviceGroups) {
+      const details = el('details', 'device-group');
+      details.open = view.deviceGroups.length <= 2;
+      const summaryRow = el('summary', 'device-group-head');
+      summaryRow.append(el('span', 'device-group-title', group.label));
+      summaryRow.append(chip(group.badge, group.badge === '完整' ? 'ok' : group.badge === '部分' ? 'partial' : group.badge === '失败' ? 'failed' : 'uncovered'));
+      summaryRow.append(el('span', 'device-group-count', group.totalText));
+      details.append(summaryRow);
+
+      if (group.devices.length === 0) {
+        details.append(el('p', 'empty', '该文档没有匹配的器件。'));
+      }
+      const list = el('ul', 'device-list');
+      for (const device of group.devices) {
+        const item = el('li', 'device-item');
+        if (device.selected) item.classList.add('device-item-selected');
+        const button = el('button', 'device-button');
+        button.type = 'button';
+        button.append(el('span', 'device-designator', device.designatorText));
+        button.append(el('span', 'device-pins', device.pinsText));
+        if (!device.designatorKnown) button.classList.add('device-button-unknown');
+        button.addEventListener('click', () => {
+          // The row passes identity only: the state machine looks the device up
+          // in its own snapshot, so a stale row can never select a stale device.
+          this.studio.selectDevice(device.deviceId);
+        });
+        item.append(button);
+        list.append(item);
+      }
+      details.append(list);
+      if (group.hiddenCount > 0) {
+        details.append(
+          el('p', 'empty', `另有 ${group.hiddenCount} 个器件未在此列出（列表上限），可用筛选缩小范围。`),
+        );
+      }
+      this.deviceList.append(details);
+    }
+  }
+
+  private renderDetail(view: StudioView): void {
+    this.detailBody.replaceChildren();
+    this.detailBody.append(field('器件', view.selectedDeviceText));
+    this.detailBody.append(field('确认', view.confirmationText));
+
+    if (view.pins.length === 0) {
+      const note = view.canLocate
+        ? '该器件没有可显示的引脚（快照未提供引脚集合）。'
+        : '尚未选择器件，或选择未被允许。';
+      this.detailBody.append(el('p', 'empty', note));
+      return;
+    }
+
+    const table = el('table', 'pin-table');
+    const head = el('thead');
+    const headRow = el('tr');
+    for (const title of ['引脚标识', '编号', '名称', '网络']) {
+      headRow.append(el('th', undefined, title));
+    }
+    head.append(headRow);
+    table.append(head);
+
+    const body = el('tbody');
+    for (const pin of view.pins) {
+      const row = el('tr');
+      row.append(el('td', 'mono', pin.pinId));
+      row.append(el('td', undefined, pin.numberText));
+      row.append(el('td', undefined, pin.nameText));
+      row.append(el('td', undefined, pin.netText));
+      body.append(row);
+    }
+    table.append(body);
+    this.detailBody.append(table);
+  }
+
+  private renderDiagnostics(view: StudioView): void {
+    this.diagnosticsBody.replaceChildren();
+    if (view.diagnostics.length === 0) {
+      this.diagnosticsBody.append(el('p', 'empty', '没有诊断记录（尚未载入快照）。'));
+      return;
+    }
+    for (const row of view.diagnostics) {
+      const block = el('div', 'diag-block');
+      block.append(el('h3', 'diag-title', row.label));
+      block.append(el('p', 'diag-state', `状态：${row.stateText}`));
+
+      const counts = el('dl', 'diag-counts');
+      const pairs: [string, string][] = [
+        ['段', row.segmentsText],
+        ['记录', row.recordsText],
+        ['坏行', row.badLinesText],
+        ['器件', row.devicesText],
+        ['引脚', row.pinsText],
+        ['网络', row.netsText],
+      ];
+      for (const [key, value] of pairs) {
+        counts.append(el('dt', undefined, key));
+        counts.append(el('dd', undefined, value));
+      }
+      block.append(counts);
+
+      if (row.skipped.length === 0) {
+        block.append(el('p', 'diag-skipped', '跳过项：无'));
+      } else {
+        const skipped = el('ul', 'diag-skip-list');
+        for (const entry of row.skipped) {
+          skipped.append(el('li', undefined, `${entry.key}：${entry.count}`));
+        }
+        block.append(el('p', 'diag-skipped', '跳过项：'), skipped);
+      }
+      this.diagnosticsBody.append(block);
+    }
+  }
+
+  private renderNotes(view: StudioView): void {
+    this.notesBody.replaceChildren();
+    if (view.notes.length === 0) {
+      this.notesBody.append(el('p', 'empty', '没有覆盖说明（或尚未载入快照）。'));
+      return;
+    }
+    const list = el('ul', 'note-list');
+    for (const note of view.notes) {
+      const item = el('li', 'note-item');
+      item.append(el('span', 'note-doc', note.documentText));
+      item.append(el('span', 'note-code mono', note.codeText));
+      item.append(el('span', 'note-detail', note.detailText));
+      list.append(item);
+    }
+    this.notesBody.append(list);
+  }
+
+  private renderProblems(view: StudioView): void {
+    this.problemsBody.replaceChildren();
+    if (view.problems.length === 0) {
+      this.problemsBody.append(el('li', 'empty', '转换器没有报告问题。'));
+      return;
+    }
+    for (const problem of view.problems) {
+      this.problemsBody.append(el('li', 'problem-item', problem));
+    }
+  }
+
+  private renderSkipped(view: StudioView): void {
+    this.skippedBody.replaceChildren();
+    if (view.skippedFiles.length === 0) {
+      this.skippedBody.append(el('li', 'empty', '没有被跳过的文件。'));
+      return;
+    }
+    for (const skipped of view.skippedFiles) {
+      const item = el('li', 'skipped-item');
+      item.append(el('span', 'skipped-path mono', skipped.path));
+      item.append(el('span', 'skipped-reason', skipped.reason));
+      this.skippedBody.append(item);
+    }
+  }
+}
+
+function statusKind(status: StudioStatus): string {
+  if (status.kind === 'error') return 'error';
+  if (status.kind === 'warn') return 'warn';
+  return 'info';
+}
+
+/**
+ * The row carries display data only; identity is the device id, which the state
+ * machine resolves against its own snapshot. Nothing here re-derives a device.
+ */
+export { C4_BANNER_TEXT, PURPOSE_TEXT, errorMessage };
