@@ -291,6 +291,16 @@ export class Studio {
     }
     const nodeId = this.nodes?.openableByUuid.get(documentId);
     if (nodeId === undefined) {
+      // An unopenable document must not leave an earlier selection armed: a
+      // following 「定位」 would otherwise open and highlight another document.
+      this.resetSelectionState();
+      try {
+        this.viewer.clearSelection();
+      } catch (error) {
+        this.setStatus('error', `清空高亮时出错：${errorMessage(error)}`);
+        return;
+      }
+      this.rerender();
       this.setStatus(
         'warn',
         '该文档在查看器中没有可渲染节点，无法打开（数据仍列在文档列表中）。',
@@ -506,6 +516,13 @@ export class Studio {
         this.nodes = null;
         this.activeRevision = '';
         this.activeDocumentId = null;
+        // A failed build must not leave the previous model or its highlight
+        // on the canvas.
+        try {
+          this.viewer.clearSelection();
+        } catch {
+          // the status below already reports the build failure
+        }
         this.skippedFiles.push(...outcome.empty.skippedFiles);
         this.emptyDocumentsText = outcome.empty.reason;
         this.setStatus('error', `未能生成快照：${outcome.empty.reason}`);
