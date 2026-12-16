@@ -20,8 +20,6 @@
  * defaults. Unreadable or unexpected structure becomes a coverage note.
  */
 
-import { createHash } from 'node:crypto';
-
 import {
   absent,
   absentItems,
@@ -45,6 +43,7 @@ import {
   type SourceDigest,
 } from './model.ts';
 import { parseStream, type DocSegment, type ParsedRecord } from './records.ts';
+import { sha256Hex, utf8ByteLength } from './sha256.ts';
 
 /** Client version this converter claims to understand, as a `major.minor` prefix. */
 export const SUPPORTED_EXPORTER_LINE = '4.1';
@@ -108,11 +107,11 @@ const DESIGNATOR_KEY = 'Designator';
 const SYMBOL_KEY = 'Symbol';
 
 function sha256Of(text: string): string {
-  return createHash('sha256').update(text, 'utf8').digest('hex');
+  return sha256Hex(text);
 }
 
 function byteLengthOf(text: string): number {
-  return Buffer.byteLength(text, 'utf8');
+  return utf8ByteLength(text);
 }
 
 function stringField(record: Readonly<Record<string, unknown>>, key: string): string | undefined {
