@@ -3,11 +3,11 @@
 This directory is a copy of the upstream project **easyeda-viewer** version
 **0.7.15** (Apache-2.0, https://github.com/easyeda/easyeda-viewer). The
 upstream sources were copied byte for byte from the verified 0.7.15 release;
-only the four changes below were made. Everything else in `src/` is
+only the three changes below were made. Everything else in `src/` is
 unchanged.
 
 Baseline: the upstream 0.7.15 file set, hash-verified before import. The
-repository commit that imported this copy, including all four changes below,
+repository commit that imported this copy, including all three changes below,
 is `0ba54fc248313d3826a3844a01ac11e206250e65` (`feat: add the read-only
 studio on a vendored easyeda-viewer`); that commit is on the feature branch
 until it is reviewed and merged.
@@ -32,7 +32,7 @@ Exposes the new capabilities on the public embedding API:
   interface, with a doc comment stating that it does not select, does not fire
   `onSelect`, rejects hidden selected objects, never opens or searches another
   document, and keeps an explicit view across ordinary resizes;
-- adds `openAndWait(nodeId): Promise<boolean>` to `EextViewer` (change 4);
+- adds `openAndWait(nodeId): Promise<boolean>` to `EextViewer` (change 3);
 - forwards both calls to the shell implementation.
 
 No upstream behaviour was removed or altered by this change.
@@ -52,7 +52,7 @@ No upstream behaviour was removed or altered by this change.
   or one of their ancestors is hidden, calls `calculateSelectionFit`, and only
   on success marks the view explicit and moves the camera. It never selects,
   never reveals layers, and never fires `onSelect`.
-- Adds `openNodeAndWait(nodeId): Promise<boolean>` (change 4): awaits the same
+- Adds `openNodeAndWait(nodeId): Promise<boolean>` (change 3): awaits the same
   `openNode` path used by `openNodeId`, so a host can wait for a document to be
   shown before acting on it (for example selecting a designator). It resolves
   true only when that node is the one now displayed and a document is opened;
