@@ -83,3 +83,15 @@ BoardWeave 不替代 EDA，也不再以另建一套板内模块编辑器或完�
 BoardWeave 采用 **GNU General Public License v3.0（GPL-3.0）**，允许依照许可证使用、研究、修改、分发和商业使用。分发受 GPL 约束的修改版或衍生作品时，应履行对应源码及许可声明等义务；仅内部使用或修改、不对外分发，一般不产生向公众公开源码的义务。具体以仓库完整许可证文本为准。
 
 第三方组件和工程素材保留其原有许可；项目许可证不自动授权再分发第三方资料。
+
+### 分目录许可
+
+| 目录 | 许可 | 说明 |
+|---|---|---|
+| 仓库根（文件、`LICENSE`） | GPL-3.0 | 项目自身设计与代码 |
+| `packages/domain-core/` | GPL-3.0 | 自写领域内核 |
+| `packages/snapshot/` | GPL-3.0 | 自写快照契约与转换器 |
+| `packages/viewer/` | Apache-2.0 | 引入的第三方只读查看器，保留 `LICENSE`、`NOTICE`、`CHANGES.md` |
+| `apps/studio/` | GPL-3.0 | 自写最小宿主 |
+
+`packages/viewer/` 基于 [easyeda-viewer](https://github.com/easyeda/easyeda-viewer) 0.7.15（Apache-2.0）引入，对上游的每一处修改都在该目录 `CHANGES.md` 中逐条列明；该目录内的文件保持 Apache-2.0，不改用 GPL。其余目录不使用 Apache 头。

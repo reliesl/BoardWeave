@@ -7,9 +7,10 @@ only the four changes below were made. Everything else in `src/` is
 unchanged.
 
 Baseline: the upstream 0.7.15 file set, hash-verified before import. The
-repository commit that imported this copy is the one that first adds
-`packages/viewer/` (find it with `git log --diff-filter=A --
-packages/viewer/CHANGES.md`).
+repository commit that imported this copy, including all four changes below,
+is `0ba54fc248313d3826a3844a01ac11e206250e65` (`feat: add the read-only
+studio on a vendored easyeda-viewer`); that commit is on the feature branch
+until it is reviewed and merged.
 
 ## 1. Added — `src/ui/fit-selection.ts` (new file, 63 lines)
 
