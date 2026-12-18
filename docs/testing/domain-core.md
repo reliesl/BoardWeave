@@ -37,7 +37,7 @@ Review fixes include excluding failed-document targets before emitting proven ed
 
 ## C checkpoint
 
-`test/transactions.test.ts` adds 30 cases; the package now runs 61 tests, and strict checking plus two complete runs pass in one receipt (`validation/m0-domain/checks-*.json`, not part of the public package).
+`test/transactions.test.ts` adds 30 cases; the package now runs 61 tests, and strict checking plus two complete runs pass in a single local receipt kept outside this package.
 
 - Payload validation happens before any mutation: malformed operations raise `DomainError`, not a raw `TypeError`, and the state is unchanged (M0-12/17).
 - A preview is bound to the base revision and a random token. Replaying it, cancelling it twice, or applying it after an intervening edit fails and leaves content, revision and history untouched (M0-09/10).

@@ -1,0 +1,12 @@
+{
+  "name": "@boardweave/viewer",
+  "version": "0.7.15",
+  "private": true,
+  "description": "Read-only EasyEDA Pro document viewer derived from easyeda-viewer 0.7.15 (see NOTICE and CHANGES.md)",
+  "type": "module",
+  "license": "Apache-2.0",
+  "peerDependencies": {
+    "fflate": "^0.8.2",
+    "leafer-ui": "^1.9.1"
+  }
+}

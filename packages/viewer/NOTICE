@@ -1,0 +1,24 @@
+BoardWeave viewer
+Copyright (C) 2026 BoardWeave contributors
+
+This package contains material derived from the project "easyeda-viewer"
+(https://github.com/easyeda/easyeda-viewer), version 0.7.15, which is
+licensed under the Apache License, Version 2.0.
+
+The upstream release used as the baseline did not carry a copyright notice
+inside its source files, and no NOTICE file was present in the release we
+derived from. The upstream package metadata declares the license as
+Apache-2.0 but does not name a copyright holder, so this notice does not
+attribute copyright to any specific person or organisation. If the upstream
+project later publishes an attribution, it should replace this paragraph.
+
+Modifications made to that material are listed, file by file, in CHANGES.md
+in this directory. Modified files retain the upstream Apache-2.0 terms; they
+are not relicensed under the GPL-3.0 that covers the rest of this repository.
+
+Files introduced by BoardWeave itself in this package (src/ui/fit-selection.ts
+and the changes to src/embed.ts and src/ui/shell.ts) are likewise distributed
+under the Apache License, Version 2.0, so that the whole package carries a
+single, consistent license.
+
+A copy of the license text is in LICENSE in this directory.

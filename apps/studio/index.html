@@ -1,0 +1,21 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>BoardWeave 只读工作室</title>
+    <meta
+      name="description"
+      content="在本地浏览器内读取工程文件夹、构建只读快照并用画布查看的最小工作室。文件不会上传。"
+    />
+    <link rel="stylesheet" href="/src/style.css" />
+  </head>
+  <body>
+    <!-- The whole page is built by src/ui.ts inside this container. -->
+    <div id="app"></div>
+    <noscript>
+      <p>本页需要启用 JavaScript 才能读取文件夹并显示画布。</p>
+    </noscript>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>
