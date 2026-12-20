@@ -40,11 +40,16 @@ import { readBoardHead } from './documentHead.ts';
 import { readProjectArchive, type ArchiveLimits } from './projectArchive.ts';
 import {
   buildScopedSnapshots, indexBoardScopes, ScopeError,
-  type BoardChoice, type BoardScopeIndex, type IntakeSession, type ScopedBoard,
+  type BoardChoice, type BoardScopeIndex, type ExpectedDocument, type IntakeSession, type ScopedBoard,
 } from '../../../packages/snapshot/src/boardScope.ts';
 
 export { resolveScopedDevice } from '../../../packages/snapshot/src/boardScope.ts';
-export type { BoardChoice, BoardScopeIndex, IntakeSession, ScopedBoard, ArchiveLimits };
+export type { BoardChoice, BoardScopeIndex, ExpectedDocument, IntakeSession, ScopedBoard, ArchiveLimits };
+
+export interface BoardIntakeOptions extends ArchiveLimits {
+  /** Independent declarations can identify missing pages, not prove the whole inventory. */
+  readonly expectedDocuments?: readonly ExpectedDocument[];
+}
 
 export { createViewer, guardSelection, indexBoardSnapshot };
 export type { ConversionDiagnostics, DocumentDiagnostics, DocumentInput };
@@ -82,12 +87,13 @@ function intakeError(stage: 'index' | 'project', error: unknown): IntakeFailure 
  * Read one local archive, then wait for explicit board/instance choices. The closure owns
  * exactly one load; no shared active board, viewer call or folder fallback is involved.
  */
-export async function prepareBoardIntake(file: Blob, limits?: ArchiveLimits): Promise<BoardIntake | IntakeFailure> {
+export async function prepareBoardIntake(file: Blob, options: BoardIntakeOptions = {}): Promise<BoardIntake | IntakeFailure> {
+  const { expectedDocuments, ...limits } = options;
   const archive = await readProjectArchive(file, limits);
   if (!archive.ok) return archive;
   try {
     const session = Object.freeze({ generation: crypto.randomUUID(), capturedAt: new Date().toISOString() });
-    const index = indexBoardScopes(archive.source);
+    const index = indexBoardScopes(expectedDocuments === undefined ? archive.source : { ...archive.source, expectedDocuments });
     return {
       ok: true, session, index,
       build(choices) {

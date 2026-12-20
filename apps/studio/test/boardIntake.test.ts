@@ -66,6 +66,42 @@ test('one file, explicit order, separate boards; no unselected render data', asy
     { ok: false, stage: 'project', reason: 'unknown-board' });
 });
 
+test('independent expectations report missing pages only on the owning board', async () => {
+  const input = await prepareBoardIntake(archive(), { expectedDocuments: [
+    { kind: 'PCB', id: 'layout-right', parent: 'right' },
+    { kind: 'SCH_PAGE', id: 'extra', parent: 'sch-left' },
+  ] });
+  assert.equal(input.ok, true);
+  assert.ok(input.index.diagnostics.includes('missing-document:extra'));
+  const result = input.build(choices);
+  assert.equal(result.ok, true);
+  const [right, left] = result.boards;
+  assert.ok(right && left);
+  assert.equal(right.index.documentById.has('extra'), false);
+  assert.deepEqual(left.snapshot.coverage.uncovered, { kind: 'present', items: ['extra'] });
+  assert.equal(left.index.documentById.get('extra')?.state, 'failed');
+  assert.equal(left.domain.documents.find(d => d.documentId === 'extra')?.coverage, 'failed');
+  assert.equal(left.documents.some(d => d.documentId === 'extra'), false);
+  assert.equal(left.index.coverageState, 'partial');
+  assert.deepEqual(resolveScopedDevice(left, { snapshotRevision: left.domain.revision, documentId: 'extra', designator: 'Y1' }),
+    { status: 'refused', reason: 'uncovered-document' });
+  const plain = await load();
+  assert.equal(plain.boards[1]!.index.documentById.has('extra'), false);
+  assert.ok(plain.input.index.diagnostics.includes('inventory-not-proven'));
+});
+
+test('the intake rejects conflicting, repeated or malformed declarations and still enforces limits', async () => {
+  const page = { kind: 'SCH_PAGE', id: 'page-right', parent: 'sch-right' } as const;
+  assert.deepEqual(await prepareBoardIntake(archive(), { expectedDocuments: [{ ...page, parent: 'sch-left' }] }),
+    { ok: false, stage: 'index', reason: 'expected-conflict' });
+  for (const declarations of [[page, page], [null], null, {}]) {
+    assert.deepEqual(await prepareBoardIntake(archive(), { expectedDocuments: declarations as typeof page[] }),
+      { ok: false, stage: 'index', reason: 'invalid-expectation' });
+  }
+  assert.deepEqual(await prepareBoardIntake(archive(), { expectedDocuments: [page], maxArchiveBytes: 1 }),
+    { ok: false, stage: 'file', reason: 'file-size' });
+});
+
 test('same local filename, distinct content; reloading invalidates earlier requests', async () => {
   const a = await load(), b = await load(), c = await load(design('left') + design('right', 'Y2'));
   assert.notEqual(a.input.session.generation, b.input.session.generation);
