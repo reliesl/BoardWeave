@@ -94,7 +94,7 @@ function uniqueBy<T>(items: readonly T[], key: (item: T) => string, path: string
 const digest = object({ fileName: id, byteLength: nonNegativeInteger, sha256 });
 const origin = object({
   exporterVersion: presence(text),
-  exportedAt: isoDate,
+  exportedAt: (v, p) => { if (v !== null) isoDate(v, p); },
   files: collection(digest),
 });
 

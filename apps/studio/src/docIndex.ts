@@ -37,6 +37,19 @@ import type {
 } from '../../../packages/snapshot/src/model.ts';
 import { sha256Hex, utf8ByteLength } from '../../../packages/snapshot/src/sha256.ts';
 import { readBoardHead } from './documentHead.ts';
+import { readProjectArchive, type ArchiveLimits } from './projectArchive.ts';
+import {
+  buildScopedSnapshots, indexBoardScopes, ScopeError,
+  type BoardChoice, type BoardScopeIndex, type ExpectedDocument, type IntakeSession, type ScopedBoard,
+} from '../../../packages/snapshot/src/boardScope.ts';
+
+export { resolveScopedDevice } from '../../../packages/snapshot/src/boardScope.ts';
+export type { BoardChoice, BoardScopeIndex, ExpectedDocument, IntakeSession, ScopedBoard, ArchiveLimits };
+
+export interface BoardIntakeOptions extends ArchiveLimits {
+  /** Independent declarations can identify missing pages, not prove the whole inventory. */
+  readonly expectedDocuments?: readonly ExpectedDocument[];
+}
 
 export { createViewer, guardSelection, indexBoardSnapshot };
 export type { ConversionDiagnostics, DocumentDiagnostics, DocumentInput };
@@ -53,6 +66,48 @@ export type {
   SnapshotPin,
   TreeNode,
 };
+
+export interface IntakeFailure {
+  readonly ok: false;
+  readonly stage: 'file' | 'directory' | 'expand' | 'decode' | 'digest' | 'index' | 'project';
+  readonly reason: string;
+}
+export interface BoardIntake {
+  readonly ok: true;
+  readonly session: IntakeSession;
+  readonly index: BoardScopeIndex;
+  build(choices: readonly BoardChoice[]): { readonly ok: true; readonly boards: readonly ScopedBoard[] } | IntakeFailure;
+}
+
+function intakeError(stage: 'index' | 'project', error: unknown): IntakeFailure {
+  return { ok: false, stage, reason: error instanceof ScopeError ? error.reason : `${stage}-failed` };
+}
+
+/**
+ * Read one local archive, then wait for explicit board/instance choices. The closure owns
+ * exactly one load; no shared active board, viewer call or folder fallback is involved.
+ */
+export async function prepareBoardIntake(file: Blob, options: BoardIntakeOptions = {}): Promise<BoardIntake | IntakeFailure> {
+  const { expectedDocuments, ...limits } = options;
+  const archive = await readProjectArchive(file, limits);
+  if (!archive.ok) return archive;
+  try {
+    const session = Object.freeze({ generation: crypto.randomUUID(), capturedAt: new Date().toISOString() });
+    const index = indexBoardScopes(expectedDocuments === undefined ? archive.source : { ...archive.source, expectedDocuments });
+    return {
+      ok: true, session, index,
+      build(choices) {
+        try {
+          return { ok: true, boards: buildScopedSnapshots(index, choices, session) };
+        } catch (error) {
+          return intakeError('project', error);
+        }
+      },
+    };
+  } catch (error) {
+    return intakeError('index', error);
+  }
+}
 
 /** Documents a snapshot can be built from. */
 export const SNAPSHOT_DOCUMENT_RE = /\.(esch2|epcb2)$/i;
