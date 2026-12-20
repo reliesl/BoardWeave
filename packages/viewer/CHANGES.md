@@ -2,15 +2,13 @@
 
 This directory is a copy of the upstream project **easyeda-viewer** version
 **0.7.15** (Apache-2.0, https://github.com/easyeda/easyeda-viewer). The
-upstream sources were copied byte for byte from the verified 0.7.15 release;
-only the three changes below were made. Everything else in `src/` is
-unchanged.
+baseline is the hash-verified upstream 0.7.15 file set. The original import
+included changes 1–3 below. Change 4 is a subsequent parser fix, with its own
+regression tests (5).
 
-Baseline: the upstream 0.7.15 file set, hash-verified before import. The
-repository commit that imported this copy, including all three changes below,
+The repository commit that imported the original copy
 is `0ba54fc248313d3826a3844a01ac11e206250e65` (`feat: add the read-only
-studio on a vendored easyeda-viewer`); that commit is on the feature branch
-until it is reviewed and merged.
+studio on a vendored easyeda-viewer`).
 
 ## 1. Added — `src/ui/fit-selection.ts` (new file, 63 lines)
 
@@ -60,12 +58,31 @@ No upstream behaviour was removed or altered by this change.
   previous document (if any) stays shown. `openNodeId` keeps its
   fire-and-forget behaviour; upstream callers are untouched.
 
-Within `src/`, no other upstream file is modified: the parser, camera and
-renderer are byte-identical to upstream 0.7.15. Outside `src/`, only
-`package.json` was adapted for vendoring (renamed, marked private, scripts
-dropped, runtime dependencies moved to `peerDependencies`); `index.html`,
-`tsconfig.json` and `LICENSE` are byte-identical to upstream, and `NOTICE` and
-this file are new. Packaging carries no upstream behaviour.
+## 4. Changed — `src/core/parse/records.ts` (segment cache)
+
+- Scope one entry to the exact input view. Reuse requires the same file key
+  and a byte-for-byte match against a private copy. A hit scans the input;
+  filenames, equal lengths and shared backing buffers are not identities.
+- Cached parse results are deeply frozen. Treat all results as read-only.
+  Keep distinct input views for projects that can change independently;
+  editing a shared input does not preserve the previous model's source bytes.
+- Weak ownership plus least-recently-used eviction limits the cache to eight
+  views and 32 MiB of source snapshots in total, not 32 MiB of heap. Larger
+  inputs and shared-memory views are parsed without caching.
+- `clearSegCache(bytes)` releases one view, without invalidating other views
+  or previously returned segments. `clearSegCache()` retains its explicit
+  full-reset behavior. Loading a project does not issue a global reset.
+
+## 5. Added — `test/segment-cache.test.ts`
+
+Original synthetic tests under Apache-2.0 cover tree construction and lazy
+opening across live projects, changes in place, isolation, release and eviction.
+These are reader tests, not a browser or selection lifecycle test.
+
+No other upstream source files were modified. Outside `src/`, `package.json`
+was adapted for vendoring (renamed, marked private, scripts dropped, runtime
+dependencies moved to `peerDependencies`); `index.html`, `tsconfig.json` and
+`LICENSE` are byte-identical to upstream. `NOTICE` and this file are new.
 
 ## Known limitation carried over
 
