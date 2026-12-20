@@ -99,6 +99,42 @@ test('streaming ZIP: verify data descriptors before reading members', async () =
   await rejected(archive, 'descriptor');
 });
 
+test('invalid member bytes and malformed JSON give stable decoding diagnostics', async () => {
+  for (const key of Object.keys(files)) {
+    const data = zipSync({ ...files, [key]: new Uint8Array([0xc3, 0x28]) });
+    assert.deepEqual(await readProjectArchive(blob(data)), { ok: false, stage: 'decode', reason: 'invalid-utf8' });
+  }
+  await rejected(zipSync({ ...files, 'project2.json': bytes('{') }), 'manifest');
+  const badName = sample(), c = directory(badName);
+  view(badName).setUint16(c + 8, 0x800, true);
+  badName[c + 46] = 0xff;
+  assert.deepEqual(await readProjectArchive(blob(badName)), { ok: false, stage: 'directory', reason: 'invalid-utf8' });
+});
+
+test('reject ZIP64 indicators, extra fields, duplicate names and nonempty directories', async () => {
+  const zip64 = sample();
+  view(zip64).setUint16(directory(zip64) + 6, 45, true);
+  await rejected(zip64, 'method');
+  const extra = sample();
+  view(extra).setUint16(directory(extra) + 30, 4, true);
+  await rejected(extra, 'extra-fields');
+  const duplicate = zipSync({ ...files, 'other.epru': bytes('test') }, { level: 0 });
+  const third = directory(duplicate) + 2 * 46 + 'project2.json'.length + 'board.epru'.length;
+  duplicate.set(bytes('board.epru'), view(duplicate).getUint32(third + 42, true) + 30);
+  duplicate.set(bytes('board.epru'), third + 46);
+  await rejected(duplicate, 'duplicate-member');
+  await rejected(zipSync({ ...files, 'IMAGE/': bytes('x') }), 'declared-size');
+});
+
+test('short Deflate output and nested archives have distinct rejection reasons', async () => {
+  const data = zipSync({ ...files, 'board.epru': bytes('x'.repeat(128)) }, { level: 6 });
+  const v = view(data), second = directory(data) + 46 + 'project2.json'.length;
+  v.setUint32(v.getUint32(second + 42, true) + 22, 129, true);
+  v.setUint32(second + 24, 129, true);
+  await rejected(data, 'output-size');
+  await rejected(zipSync({ ...files, 'board.epru': sample() }), 'nested-archive');
+});
+
 test('CRC, strict UTF-8, manifest structure and empty stream are checked', async () => {
   const bad = sample(); bad[43] = 32; await rejected(bad, 'crc');
   for (const manifest of ['null', '[]', '{']) await rejected(zipSync({ ...files, 'project2.json': bytes(manifest) }));

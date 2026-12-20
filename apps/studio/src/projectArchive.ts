@@ -32,6 +32,9 @@ interface Entry {
 }
 
 const utf8 = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
+function decode(bytes: Uint8Array): string {
+  try { return utf8.decode(bytes); } catch { throw new Invalid('invalid-utf8'); }
+}
 
 /** No ZIP64, spanning, padding, arbitrary extras, comments or ambiguous local records. */
 function directory(data: Uint8Array, limits: Required<ArchiveLimits>): Entry[] {
@@ -56,7 +59,7 @@ function directory(data: Uint8Array, limits: Required<ArchiveLimits>): Entry[] {
     requireEntry(u32(p + 30) === 0 && u16(p + 34) === 0 && p + 46 + nameSize <= tail, 'extra-fields');
     const nameBytes = data.subarray(p + 46, p + 46 + nameSize);
     requireEntry((flags & 0x800) !== 0 || nameBytes.every(b => b < 128), 'filename-encoding');
-    const name = utf8.decode(nameBytes);
+    const name = decode(nameBytes);
     const kind = name === 'IMAGE/' ? 'directory' : name === 'project2.json' ? 'manifest' : 'stream';
     if (kind === 'stream') requireEntry(/^[^./\\:\x00-\x1f\x7f\ufeff][^/\\:\x00-\x1f\x7f]*\.epru$/u.test(name), 'member-name');
     requireEntry(!entries.some(e => e.kind === kind), 'duplicate-member');
@@ -100,7 +103,7 @@ const table = Uint32Array.from({ length: 256 }, (_, n) => {
 });
 
 /** Feed bounded slices under backpressure; never inflate an entire untrusted member first. */
-async function expand(data: Uint8Array<ArrayBuffer>, entry: Entry): Promise<string> {
+async function expand(data: Uint8Array<ArrayBuffer>, entry: Entry): Promise<Uint8Array<ArrayBuffer>> {
   const packed = data.subarray(entry.start, entry.end);
   let plain = packed;
   if (entry.method === 8) {
@@ -133,7 +136,7 @@ async function expand(data: Uint8Array<ArrayBuffer>, entry: Entry): Promise<stri
   for (const b of plain) crc = (crc >>> 8) ^ table[(crc ^ b) & 255]!;
   requireEntry(((~crc) >>> 0) === entry.crc, 'crc');
   requireEntry(!(plain[0] === 0x50 && plain[1] === 0x4b), 'nested-archive');
-  return utf8.decode(plain);
+  return plain;
 }
 
 async function digest(bytes: Uint8Array<ArrayBuffer>): Promise<string> {
@@ -153,15 +156,17 @@ export async function readProjectArchive(file: Blob, limits: ArchiveLimits = {})
     requireEntry(data.length === file.size && data.length <= caps.maxArchiveBytes, 'read-size');
     stage = 'directory';
     const members = directory(data, caps);
-    stage = 'expand';
     let manifestText = '', streamText = '';
     for (const entry of members) {
-      const text = await expand(data, entry);
+      stage = 'expand';
+      const plain = await expand(data, entry);
+      stage = 'decode';
+      const text = decode(plain);
       if (entry.kind === 'manifest') manifestText = text;
       if (entry.kind === 'stream') streamText = text;
     }
-    stage = 'decode';
-    const manifest: unknown = JSON.parse(manifestText);
+    let manifest: unknown;
+    try { manifest = JSON.parse(manifestText); } catch { throw new Invalid('manifest'); }
     requireEntry(manifest && typeof manifest === 'object' && !Array.isArray(manifest), 'manifest');
     requireEntry(streamText.trim(), 'empty-stream');
     stage = 'digest';
