@@ -60,11 +60,8 @@ export interface RenderDocument {
   readonly sha256: string;
   readonly segments: readonly SegmentRef[];
 }
-// M1 mandates an ISO exportedAt and copies capturedAt there. That compatibility
-// field is never evidence of an export event; expose the unknown instant explicitly.
-export type ScopedSnapshot = Omit<BoardSnapshot, 'origin'> & {
-  readonly origin: Omit<BoardSnapshot['origin'], 'exportedAt'> & { readonly exportedAt: null };
-};
+// This intake does not have independent evidence of the export instant.
+export type ScopedSnapshot = BoardSnapshot & { readonly origin: { readonly exportedAt: null } };
 export interface ScopedBoard extends BoardChoice {
   readonly snapshot: ScopedSnapshot;
   readonly index: SnapshotIndex;
@@ -253,6 +250,10 @@ export function indexBoardScopes(source: ScopeSource, limits: ScopeLimits = {}):
     check(Number.isSafeInteger(budget[k]) && budget[k] > 0 && budget[k] <= caps[k], 'invalid-limit');
   }
   const { manifestText, streamText, archiveSha256, manifestSha256, streamSha256 } = source;
+  // Direct callers supply strings. TextEncoder would silently replace isolated surrogates.
+  for (const text of [manifestText, streamText]) {
+    check(typeof text === 'string' && !/[\ud800-\udfff]/u.test(text), 'invalid-text');
+  }
   check(utf8ByteLength(manifestText) <= 256 * 1024 && utf8ByteLength(streamText) <= 32 * 1024 * 1024, 'source-limit');
   check(/^[a-f0-9]{64}$/.test(archiveSha256) && sha256Hex(manifestText) === manifestSha256 &&
     sha256Hex(streamText) === streamSha256, 'source-digest');
@@ -295,8 +296,10 @@ export function indexBoardScopes(source: ScopeSource, limits: ScopeLimits = {}):
       parent: ref.parent!, available: true, ...closure }));
   }
   const expected = new Set<string>();
-  for (const e of source.expectedDocuments ?? []) {
-    check(isRef(e.id) && primary(e.kind) && isRef(e.parent) && !expected.has(e.id), 'invalid-expectation');
+  const { expectedDocuments = [] } = source;
+  check(Array.isArray(expectedDocuments), 'invalid-expectation');
+  for (const e of expectedDocuments) {
+    check(e && isRef(e.id) && primary(e.kind) && isRef(e.parent) && !expected.has(e.id), 'invalid-expectation');
     expected.add(e.id);
     check(expected.size <= budget.maxSegments, 'segment-limit');
     const seen = refs.get(e.id);
@@ -356,11 +359,14 @@ export function buildScopedSnapshots(index: BoardScopeIndex, choices: readonly B
       snapshotRevision: `${session.generation}:${boardRef}:${instanceId}`, capturedAt: session.capturedAt, documents, unavailable });
     const { coverage } = converted.snapshot;
     check(coverage.covered.kind === 'present' && coverage.covered.items.length === documents.length, 'conversion-failed');
-    const internal: BoardSnapshot = { ...converted.snapshot, coverage: { ...coverage, state: 'partial',
-      notes: items([...(coverage.notes.kind === 'present' ? coverage.notes.items : []), ...notes]) } };
-    const snapshot: ScopedSnapshot = { ...internal, origin: { ...internal.origin, exportedAt: null } };
+    const snapshot: ScopedSnapshot = {
+      ...converted.snapshot,
+      origin: { ...converted.snapshot.origin, exportedAt: null },
+      coverage: { ...coverage, state: 'partial',
+        notes: items([...(coverage.notes.kind === 'present' ? coverage.notes.items : []), ...notes]) },
+    };
     const snapshotSha256 = sha256Hex(JSON.stringify(snapshot));
-    return { boardRef, instanceId, snapshot, index: indexBoardSnapshot(internal), domain: toDomainSnapshot(internal),
+    return { boardRef, instanceId, snapshot, index: indexBoardSnapshot(snapshot), domain: toDomainSnapshot(snapshot),
       documents, diagnostics: converted.diagnostics, provenance: { ...index.digests, snapshotSha256 } };
   });
 }

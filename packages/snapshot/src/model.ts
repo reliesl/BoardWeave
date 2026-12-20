@@ -74,8 +74,8 @@ export interface SourceDigest {
 export interface SourceOrigin {
   /** Client version reported by the export, e.g. "2.2.x"; empty when unreported. */
   readonly exporterVersion: Presence<string>;
-  /** Export instant in ISO 8601 UTC form. */
-  readonly exportedAt: string;
+  /** ISO 8601 UTC export instant, or null when unknown. Capture time remains required. */
+  readonly exportedAt: string | null;
   readonly files: Collection<SourceDigest>;
 }
 

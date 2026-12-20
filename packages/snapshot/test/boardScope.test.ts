@@ -1,7 +1,10 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { buildScopedSnapshots, indexBoardScopes, resolveScopedDevice, ScopeError, type ScopeSource } from '../src/boardScope.ts';
+import { guardSelection, indexBoardSnapshot, toDomainSnapshot } from '../src/domain.ts';
 import { sha256Hex } from '../src/sha256.ts';
+import { cloneBoardSnapshot, SnapshotError, validateBoardSnapshot } from '../src/validation.ts';
+import { minimalSnapshot } from './fixtures.ts';
 
 const row = (type: string, data: object, id?: string) => `${JSON.stringify({ type, id })}||${JSON.stringify(data)}|\r\n`;
 const doc = (docType: string, uuid: string, meta: object = {}, head: object = {}) =>
@@ -41,6 +44,58 @@ test('parent references, not identical board titles or page titles, determine ow
   assert.equal(b.domain.nets.length, 1);
   assert.equal(b.domain.nets[0]!.members.length, 1);
   assert.equal(b.domain.documents.find(d => d.documentId === 'pcb-a')!.components[0]!.pins.length, 2);
+});
+
+test('returned snapshots round-trip through the original contract without inventing an export time', () => {
+  const b = only();
+  const clone = cloneBoardSnapshot(b.snapshot);
+  assert.deepEqual(clone, b.snapshot);
+  assert.notEqual(clone.origin, b.snapshot.origin);
+  const restored: unknown = JSON.parse(JSON.stringify(clone));
+  validateBoardSnapshot(restored);
+  assert.equal(restored.capturedAt, session.capturedAt);
+  assert.equal(restored.origin.exportedAt, null);
+  assert.deepEqual(indexBoardSnapshot(restored).deviceById, b.index.deviceById);
+  assert.deepEqual(toDomainSnapshot(restored), b.domain);
+  assert.equal(sha256Hex(JSON.stringify(restored)), b.provenance.snapshotSha256);
+});
+
+test('export time accepts old timestamps or explicit null, not missing fields or invalid values', () => {
+  const legacy = minimalSnapshot();
+  assert.equal(typeof legacy.origin.exportedAt, 'string');
+  assert.deepEqual(cloneBoardSnapshot(legacy), legacy);
+  const unknown = { ...legacy, origin: { ...legacy.origin, exportedAt: null } };
+  validateBoardSnapshot(unknown);
+  assert.deepEqual(toDomainSnapshot(unknown), toDomainSnapshot(legacy));
+  for (const exportedAt of [undefined, false, 0, '', '2026-04-01', '2026-13-01T00:00:00Z', {}]) {
+    assert.throws(() => validateBoardSnapshot({ ...legacy, origin: { ...legacy.origin, exportedAt } }), SnapshotError);
+  }
+  const { exporterVersion, files } = legacy.origin;
+  assert.throws(() => validateBoardSnapshot({ ...legacy, origin: { exporterVersion, files } }), SnapshotError);
+  assert.throws(() => validateBoardSnapshot({ ...unknown, capturedAt: null }), SnapshotError);
+});
+
+test('direct input cannot silently replace unpaired surrogates; invalid sessions are refused', () => {
+  for (const text of ['\ud800', '\udfff']) {
+    const input = source([doc('BOARD', 'board').replace('board', text)]);
+    fails('invalid-text', () => indexBoardScopes(input));
+    const manifestText = `{"editorVersion":"4.1.2","name":"${text}"}`;
+    fails('invalid-text', () => indexBoardScopes({ ...source(), manifestText, manifestSha256: sha256Hex(manifestText) }));
+  }
+  const index = indexBoardScopes(source([doc('BOARD', 'a', { title: '\ud83d\udca1' }), layout('a')]));
+  assert.equal(index.boards[0]!.title, '\ud83d\udca1');
+  for (const bad of [{ ...session, generation: '' }, { ...session, capturedAt: 'bad' }, { ...session, capturedAt: '2026-02-30T00:00:00.000Z' }]) {
+    fails('invalid-session', () => buildScopedSnapshots(index, [pick('a')], bad));
+  }
+});
+
+test('scoped selection refuses case collisions without relaxing exact matching or stale checks', () => {
+  const b = only([doc('BOARD', 'a'), layout('a') + component('two', 'x1'), ...library]);
+  const request = { snapshotRevision: b.domain.revision, documentId: 'pcb-a', designator: 'X1' };
+  assert.equal(guardSelection(b.index, request, b.domain.revision).status, 'allowed');
+  assert.deepEqual(resolveScopedDevice(b, request), { status: 'refused', reason: 'ambiguous-designator' });
+  assert.deepEqual(resolveScopedDevice(b, { ...request, snapshotRevision: 'old' }), { status: 'refused', reason: 'stale-snapshot' });
+  assert.deepEqual(resolveScopedDevice(only(), { ...request, designator: 'x1' }), { status: 'refused', reason: 'unknown-designator' });
 });
 
 test('byte ranges and document/snapshot hashes are independent and reproducible', () => {
