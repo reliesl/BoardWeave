@@ -79,6 +79,26 @@ Original synthetic tests under Apache-2.0 cover tree construction and lazy
 opening across live projects, changes in place, isolation, release and eviction.
 These are reader tests, not a browser or selection lifecycle test.
 
+## 6. Changed — scoped loading and selection
+
+- `src/embed.ts`: exposes `loadScopedAndWait`, `highlightCurrent`, and
+  `locateCurrent`. Give each load a fresh generation token. Await its result
+  before selecting. These entry points do not fall back to `selectByDesignators`.
+- `src/ui/shell.ts`: a scoped load needs a successful open recorded for that
+  attempt and the requested document. A matching page ID alone is insufficient:
+  the annotation bridge can discard a return value, and rendering can fail
+  after the page identity is assigned. The scoped success event follows the
+  completed open. Ordinary loads retain their model-available event timing.
+  Superseded operations cannot authorize locating the previous selection.
+- On the current page a component must have a unique, case-sensitive match in
+  the page's own Designator attributes and a visible rendered object. If given,
+  the source object ID must agree. Highlighting does not pan, zoom or switch
+  documents. A partially visible body is not offscreen. Explicit locate checks
+  the object again before fitting its body; the cropping limitation below applies.
+- `test/scoped-selection.test.ts`: original synthetic adapter tests exercise
+  failure, recovery, supersession, identity, visibility and camera decisions.
+  They use scene doubles, not pixel rendering or an end-user Studio session.
+
 No other upstream source files were modified. Outside `src/`, `package.json`
 was adapted for vendoring (renamed, marked private, scripts dropped, runtime
 dependencies moved to `peerDependencies`); `index.html`, `tsconfig.json` and

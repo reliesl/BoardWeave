@@ -1,4 +1,5 @@
 /**
+ * Modified by BoardWeave (Apache-2.0): awaited loading and scoped selection.
  * Embeddable API (PRD §4.6):
  *
  *   import { createViewer } from 'easyeda-viewer';
@@ -8,13 +9,21 @@
  *   v.open('nodeId');
  *   v.destroy();
  */
-import { Shell, type Theme, type ChromeFlags, type ExportImageOptions, type ExportImageResult } from './ui/shell';
+import {
+  Shell, type Theme, type ChromeFlags, type ExportImageOptions, type ExportImageResult,
+  type ScopedGeneration, type ScopedLoadInput, type ScopedSelectionRef,
+  type ScopedLoadResult, type ScopedHighlightResult, type ScopedLocateResult,
+} from './ui/shell';
 import type { Lang } from './ui/i18n';
 import type { ProjectModel, TreeNode } from './core/types';
 import type { RenderObject } from './core/render/layers';
 import type { AnnotationApi } from './ui/annotations';
 import type { FitSelectionOptions, FitSelectionResult } from './ui/fit-selection';
 export type { FitSelectionOptions, FitSelectionResult } from './ui/fit-selection';
+export type {
+  ScopedGeneration, ScopedLoadInput, ScopedSelectionRef,
+  ScopedLoadResult, ScopedHighlightResult, ScopedLocateResult,
+} from './ui/shell';
 
 export interface CreateViewerOptions {
   /** start with these files immediately (drag-drop UI stays active as well) */
@@ -56,6 +65,22 @@ export interface EextViewer {
    * Defaults: margin=40 CSS px, maxScale=8 CSS px/world unit. Failure leaves the view unchanged.
    * Success preserves this explicit view across ordinary resize (no automatic re-fit). */
   fitSelection(options?: FitSelectionOptions): FitSelectionResult;
+  /** BoardWeave B2b: bounded, awaitable load of one scoped project input.
+   *  Resolves 'loaded' only when that model and its chosen first document are
+   *  the ones shown now; a newer generation or any ordinary load/open/failure
+   *  supersedes it. Use a fresh token per load. Await the result before
+   *  highlighting; failure does not authorize selecting or locating. */
+  loadScopedAndWait(input: ScopedLoadInput, generation: ScopedGeneration): Promise<ScopedLoadResult>;
+  /** BoardWeave B2b: highlight one exact component on the current page only.
+   *  Matches designator case-sensitively on this page's own records; never
+   *  searches another page, never moves the camera or changes zoom, never
+   *  changes layers. Rejects unknown/ambiguous/hidden/not-rendered/wrong-page
+   *  or wrong-object targets and stale generations. Reports `offscreen`. */
+  highlightCurrent(ref: ScopedSelectionRef, generation: ScopedGeneration): ScopedHighlightResult;
+  /** BoardWeave B2b: explicit locate of the currently highlighted object. Only
+   *  valid for the still-shown, still-selected, still-visible object from the
+   *  same generation's highlight; never re-selects or reveals layers. */
+  locateCurrent(ref: ScopedSelectionRef, generation: ScopedGeneration, options?: FitSelectionOptions): ScopedLocateResult;
   /** switch chrome theme at runtime (canvas keeps document colors) */
   setTheme(theme: Theme): void;
   /** switch UI language at runtime (rebuilds all labels) */
@@ -90,6 +115,9 @@ export function createViewer(host: HTMLElement, opts: CreateViewerOptions = {}):
     clearSelection: () => shell.clearSelection(),
     fit: () => shell.fitCurrent(),
     fitSelection: (options) => shell.fitSelection(options),
+    loadScopedAndWait: (input, generation) => shell.loadScopedAndWait(input, generation),
+    highlightCurrent: (ref, generation) => shell.highlightCurrent(ref, generation),
+    locateCurrent: (ref, generation, options) => shell.locateCurrent(ref, generation, options),
     setTheme: (theme) => shell.setTheme(theme),
     setLang: (lang) => shell.setLang(lang),
     setChrome: (flags) => shell.setChrome(flags),

@@ -1,4 +1,5 @@
 /**
+ * Modified by BoardWeave (Apache-2.0): scoped load, selection and explicit locate.
  * Viewer shell: DOM layout + Leafer canvas + camera + panels wiring.
  *
  * Left column: document tree over object tree (draggable divider).
@@ -35,6 +36,69 @@ export interface ShellEvents {
 }
 
 export type Theme = 'light' | 'dark';
+
+/** Caller-held generation token for the scoped-load / highlight / locate calls.
+ *  Supply a fresh token for every load; numbers and strings are distinct. */
+export type ScopedGeneration = string | number;
+
+/** Bounded input for `loadScopedAndWait`: already materialised path→bytes. */
+export interface ScopedLoadInput {
+  files: ReadonlyMap<string, Uint8Array>;
+  /** optional tree-node id/uuid of the one document to show first; otherwise
+   *  the first openable node in the model is shown, as with ordinary loading */
+  openDocumentId?: string;
+}
+
+/** Exact current-page target reference resolved by the host. A designator is
+ *  matched as stated (no case folding, no cross-page search). When `objectId`
+ *  is supplied too, it must denote the same record. */
+export interface ScopedSelectionRef {
+  documentId: string;
+  designator: string;
+  objectId?: string;
+}
+
+export type ScopedLoadResult =
+  | { status: 'loaded'; generation: ScopedGeneration; documentId: string; nodeId: string }
+  | {
+      status: 'rejected';
+      reason: 'invalid-generation' | 'invalid-input' | 'document-not-found' | 'superseded' | 'load-failed';
+      stale: boolean;
+    };
+
+export type ScopedHighlightResult =
+  | {
+      status: 'highlighted'; generation: ScopedGeneration; documentId: string;
+      nodeId: string; objectId: string; designator: string; kind: string;
+      /** true when the object's body box lies completely outside the current
+       *  viewport, or the object carries no usable box (cannot be shown in view) */
+      offscreen: boolean;
+    }
+  | {
+      status: 'rejected';
+      reason:
+        | 'invalid-generation' | 'stale-generation' | 'invalid-ref'
+        | 'no-document' | 'wrong-document'
+        | 'unknown-designator' | 'ambiguous-designator'
+        | 'wrong-object' | 'not-rendered' | 'hidden-selection' | 'not-selected';
+      stale?: boolean;
+    };
+
+export type ScopedLocateResult =
+  | {
+      status: 'located'; generation: ScopedGeneration; documentId: string;
+      nodeId: string; objectId: string; designator: string; kind: string;
+      fit: FitSelectionResult;
+    }
+  | {
+      status: 'rejected';
+      reason:
+        | 'invalid-generation' | 'stale-generation' | 'invalid-ref'
+        | 'no-document' | 'wrong-document' | 'not-selected' | 'not-rendered' | 'unknown-designator'
+        | 'ambiguous-designator' | 'wrong-object' | 'hidden-selection' | 'fit-refused';
+      stale?: boolean;
+      fit?: FitSelectionResult;
+    };
 
 /** Which chrome elements to render. All-off = pure canvas. */
 export interface ChromeFlags {
@@ -175,6 +239,24 @@ export class Shell {
    *  只有首次打开才自动适配内容 */
   private viewCache = new Map<string, { scale: number; cx: number; cy: number }>();
   private destroyed = false;
+
+  /** monotonic async ticket: incremented by every model replacement, document
+   *  open/switch attempt and load failure. Older async work compares its own
+   *  ticket before committing a model, graphics or events. */
+  private stateSeq = 0;
+  /** the scoped generation that owns the currently shown model, when the
+   *  current model was loaded through `loadScopedAndWait` */
+  private scopedGeneration: ScopedGeneration | null = null;
+  /** the one scoped highlight currently authorised for explicit locate */
+  private scopedSelection: { generation: ScopedGeneration; object: RenderObject; ref: ScopedSelectionRef } | null = null;
+  // Annotation wrappers forward only the model/node, not extra arguments or
+  // return values. Match handoffs by object identity, and record completion
+  // only after the whole open attempt (not merely the assignment of curNode).
+  private pendingSetModel: { model: ProjectModel; ticket: number; initialNode?: TreeNode } | null = null;
+  private pendingOpen: { ticket: number; node: TreeNode } | null = null;
+  private lastOpen: { ticket: number; nodeId: string; ok: boolean } | null = null;
+  private cancelOpenPaint: (() => void) | null = null;
+  private ownFailure: Error | null = null;
 
   private docLoaded = false;
   private docKind: 'sch' | 'pcb' | 'panel' | 'footprint' | 'other' = 'other';
@@ -667,6 +749,10 @@ export class Shell {
   // ---------- loading ----------
 
   async loadFiles(files: File[]): Promise<void> {
+    // Ordinary loading supersedes any scoped state synchronously, before any
+    // await: a pending scoped load or an old locate permission cannot survive.
+    const ticket = this.invalidateAsyncState();
+    if (ticket !== this.stateSeq || this.destroyed) return;
     if (!files.length) {
       // drag delivered nothing readable (OS interception / empty drop) — say so
       // instead of the misleading "unrecognized format" parse error
@@ -684,28 +770,103 @@ export class Shell {
       await this.nextPaint();
     }
     try {
+      if (ticket !== this.stateSeq) return; // superseded while waiting to paint
       const model = await loadFromFiles(files);
-      await this.setModel(model);
+      if (ticket !== this.stateSeq) return;
+      await this.commitModel(model, ticket);
     } catch (err) {
-      this.fail(err);
+      if (ticket === this.stateSeq) this.reportCurrentFailure(err);
     } finally {
-      this.hideLoading();
+      if (ticket === this.stateSeq) this.hideLoading();
     }
   }
 
   async loadMap(map: Map<string, Uint8Array>): Promise<void> {
+    const ticket = this.invalidateAsyncState();
+    if (ticket !== this.stateSeq || this.destroyed) return;
     const instant = [...map.keys()].every((p) => LIBRARY_ARCHIVE_RE.test(p));
     if (!instant) {
       this.showLoading(t('loadingProject'));
       await this.nextPaint();
     }
     try {
-      await this.setModel(loadFromMap(map));
+      if (ticket !== this.stateSeq) return;
+      await this.commitModel(loadFromMap(map), ticket);
     } catch (err) {
-      this.fail(err);
+      if (ticket === this.stateSeq) this.reportCurrentFailure(err);
     } finally {
-      this.hideLoading();
+      if (ticket === this.stateSeq) this.hideLoading();
     }
+  }
+
+  private async commitModel(model: ProjectModel, ticket: number, initialNode?: TreeNode): Promise<void> {
+    if (this.destroyed || ticket !== this.stateSeq) return;
+    const request = { model, ticket, initialNode };
+    this.pendingSetModel = request;
+    try { await this.setModel(model); }
+    finally { if (this.pendingSetModel === request) this.pendingSetModel = null; }
+  }
+
+  async loadScopedAndWait(input: ScopedLoadInput, generation: ScopedGeneration): Promise<ScopedLoadResult> {
+    const stale = { status: 'rejected', reason: 'superseded', stale: true } as const;
+    if (this.destroyed) return stale;
+    const ticket = this.invalidateAsyncState();
+    const current = () => ticket === this.stateSeq && !this.destroyed;
+    if (!current()) return stale;
+    if (!validGeneration(generation)) return { status: 'rejected', reason: 'invalid-generation', stale: false };
+    if (!input || !input.files || typeof input.files.entries !== 'function' || !input.files.size
+      || (input.openDocumentId !== undefined && (typeof input.openDocumentId !== 'string' || !input.openDocumentId))) {
+      return { status: 'rejected', reason: 'invalid-input', stale: false };
+    }
+    this.showLoading(t('loadingProject'));
+    try {
+      const { files, openDocumentId } = input;
+      await this.nextPaint();
+      if (!current()) return stale;
+      const model = loadFromMap(new Map(files));
+      const nodes = [...model.openables.values()];
+      const matches = openDocumentId === undefined ? nodes.slice(0, 1)
+        : nodes.filter(n => n.id === openDocumentId || n.uuid === openDocumentId);
+      const target = matches[0];
+      if (matches.length !== 1 || !target?.uuid || !target.fileKey) {
+        return { status: 'rejected', reason: 'document-not-found', stale: false };
+      }
+      await this.commitModel(model, ticket, target);
+      if (!current()) return stale;
+      const done = this.lastOpen;
+      if (done?.ticket !== ticket || done.nodeId !== target.id || !done.ok
+        || this.model !== model || this.curNode !== target || this.currentOpened?.self.uuid !== target.uuid) {
+        return { status: 'rejected', reason: 'load-failed', stale: false };
+      }
+      this.scopedGeneration = generation;
+      // Unlike ordinary loads, the scoped success notification is not emitted
+      // until the wrapped render has completed successfully. Host callbacks may reenter.
+      this.events.onLoaded?.(model);
+      if (!current()) return stale;
+      return { status: 'loaded', generation, documentId: target.uuid, nodeId: target.id };
+    } catch (err) {
+      if (!current()) return stale;
+      this.reportCurrentFailure(err);
+      return current() ? {status: 'rejected', reason: 'load-failed', stale: false} : stale;
+    } finally {
+      if (current()) this.hideLoading();
+    }
+  }
+
+  private revokeScopedSelection(): void {
+    const clear = this.scopedGeneration != null && this.selected != null;
+    this.scopedGeneration = null;
+    this.scopedSelection = null;
+    if (clear) this.clearSelection();
+  }
+
+  private invalidateAsyncState(): number {
+    const ticket = ++this.stateSeq;
+    this.cancelOpenPaint?.();
+    this.lastOpen = null;
+    this.hideLoading();
+    this.revokeScopedSelection();
+    return ticket;
   }
 
   // ---------- busy overlay (#loading) ----------
@@ -725,7 +886,22 @@ export class Shell {
     return new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve())));
   }
 
+  private reportCurrentFailure(err: unknown): void {
+    const e = err instanceof Error ? err : new Error(String(err));
+    this.ownFailure = e;
+    try { this.fail(e); } // preserve the annotation controller's error notification
+    finally { this.ownFailure = null; }
+  }
+
   private fail(err: unknown): void {
+    // Upstream may reject an ordinary load before our load method runs. Such
+    // a rejection supersedes even a pending scoped load. A failure from the
+    // active attempt itself keeps its ticket so it can report load-failed.
+    const own = this.ownFailure === err;
+    this.ownFailure = null;
+    const ticket = own ? this.stateSeq : this.invalidateAsyncState();
+    if (own) this.revokeScopedSelection();
+    if (ticket !== this.stateSeq) return;
     const e = err instanceof Error ? err : new Error(String(err));
     this.setStatus(t('statusFail') + e.message, true);
     this.events.onError?.(e);
@@ -737,11 +913,18 @@ export class Shell {
   }
 
   private async setModel(model: ProjectModel): Promise<void> {
+    const pending = this.pendingSetModel;
+    this.pendingSetModel = null;
+    const ticket = pending?.model === model ? pending.ticket : this.invalidateAsyncState();
+    const initialNode = pending?.model === model ? pending.initialNode : undefined;
+    if (ticket !== this.stateSeq || this.destroyed) return;
     this.model = model;
     this.selectedObjects = []; // a newly loaded project cannot reuse the previous fit target
     this.docLoaded = true;
     this.compRowsCache.clear();
     this.viewCache.clear();
+    this.layerStateCache.clear();
+    this.curNode = null; // same node IDs in another model must not restore the previous camera
     this.lastRowSig = '';
     this.welcomeEl.classList.add('ev-hidden');
     this.titleEl.innerHTML = `<b>${escapeHtml(model.name)}</b> · ${model.format}`;
@@ -750,11 +933,15 @@ export class Shell {
     this.lastOpenables = openables;
     this.docTree.setTree(model.tree, openables);
     this.announceLoaded();
-    this.events.onLoaded?.(model);
+    if (!initialNode) this.events.onLoaded?.(model); // preserve ordinary load timing
+    if (ticket !== this.stateSeq) throw new Error('superseded');
     this.applyChrome();
-    // auto-open the first openable node (usually first sheet / pcb)
-    const first = model.openables.values().next().value;
-    if (first) await this.openNode(first);
+    const first = initialNode ?? model.openables.values().next().value;
+    if (first) {
+      await this.openWithTicket(first, ticket);
+      // Do not allow a late wrapped setModel to announce annotation context.
+      if (ticket !== this.stateSeq) throw new Error('superseded');
+    }
   }
 
   // ---------- doc rendering ----------
@@ -764,8 +951,26 @@ export class Shell {
     if (this.curNode && this.currentOpened) this.viewCache.set(this.curNode.id, this.camera.getView());
   }
 
-  private async openNode(node: TreeNode): Promise<void> {
-    if (!this.model || !node.fileKey || !node.uuid) return;
+  private async openWithTicket(node: TreeNode, ticket: number): Promise<void> {
+    const request = { ticket, node };
+    this.pendingOpen = request;
+    try { await this.openNode(node); }
+    finally { if (this.pendingOpen === request) this.pendingOpen = null; }
+  }
+
+  private async openNode(node: TreeNode): Promise<boolean> {
+    const pending = this.pendingOpen;
+    this.pendingOpen = null;
+    const ticket = pending?.node === node ? pending.ticket : this.invalidateAsyncState();
+    if (ticket !== this.stateSeq || this.destroyed) return false;
+    const ok = await this.openNodeAttempt(node, ticket);
+    if (ticket === this.stateSeq) this.lastOpen = { ticket, nodeId: node.id, ok };
+    return ok;
+  }
+
+  private async openNodeAttempt(node: TreeNode, ticket: number): Promise<boolean> {
+    if (!this.model || !node.fileKey || !node.uuid) return false;
+    const alive = () => !this.destroyed && ticket === this.stateSeq;
     // remember the current document's zoom / view center before switching away,
     // so coming back restores it instead of re-fitting (#doc-view-memory)
     this.rememberCurrentView();
@@ -776,17 +981,27 @@ export class Shell {
     // 一并清空,避免跨文档残留同 id 的层(不同 PCB 共用 1/2/11… 层号)
     this.activeLayerId = null;
     this.layerList.clearActive();
+    // Switching documents or failing ends the previous highlight's authority.
+    this.scopedSelection = null;
     // doc open: only a PCB can take seconds; schematics, panels, library
     // symbols and footprints open in ~100ms, there the overlay's double-rAF
     // wait is pure latency on every open (#page-switch-jank, #elibz2-no-spinner)
     const kindNow = docKind(node.docType ?? '');
     if (kindNow === 'pcb') {
       this.showLoading(t('loadingDoc'));
-      await this.nextPaint();
+      // If a newer load arrives while upstream holds its single-open guard,
+      // release that guard without waiting for an obsolete paint callback.
+      let cancel!: () => void;
+      const cancelled = new Promise<void>(resolve => { cancel = resolve; });
+      this.cancelOpenPaint = cancel;
+      try { await Promise.race([this.nextPaint(), cancelled]); }
+      finally { if (this.cancelOpenPaint === cancel) this.cancelOpenPaint = null; }
     }
     try {
+      if (!alive()) return false;
       this.deviceNoteEl.classList.add('ev-hidden');
       const opened = openDoc(this.model, node);
+      if (!alive()) return false;
       const kind = docKind(node.docType ?? '');
       // 显示换算基准(#unit-toggle):pcb/footprint 1 单位 = 1mil,sch/panel
       // 1 单位 = 0.254mm = 10mil —— 状态栏/属性面板/量测的换算都以此为基准
@@ -796,6 +1011,7 @@ export class Shell {
       this.measureBtn.disabled = !measurable;
       this.measure.setAvailable(measurable);
       const result = renderDoc(opened, canvasBg(kind));
+      if (!alive()) return false; // superseded while rendering: do not commit graphics
       this.currentRoot?.remove();
       this.camera.world.add(result.root);
       // re-add the overlay AFTER the doc root so the selection box always paints
@@ -825,6 +1041,7 @@ export class Shell {
         this.camera.fit(this.objBBoxUnion() ?? opened.bbox);
       }
       this.select(null);
+      if (!alive()) return false; // onSelect can start another load
       this.docTree.highlight(node.id);
 
       // component tree: only real components, naturally sorted by designator (#6/#12);
@@ -943,13 +1160,16 @@ export class Shell {
         this.layerList.setLayers([], this.docKind === 'sch');
         this.props.setLayerNames([]);
       }
+      if (!alive()) return false;
       this.props.setOpened(opened);
       this.announceOpened(result, node);
       this.applyChrome();
+      return true;
     } catch (err) {
-      this.fail(err);
+      if (alive()) this.reportCurrentFailure(err);
+      return false;
     } finally {
-      this.hideLoading();
+      if (alive()) this.hideLoading();
     }
   }
 
@@ -1024,6 +1244,11 @@ export class Shell {
       return;
     }
     if (node.docType === 'DEVICE' && node.fileKey && node.uuid) {
+      // Switching documents supersedes pending loads and ends any scoped
+      // highlight authority, exactly like a PCB/schematic page switch — even
+      // if this document fails to open.
+      const ticket = this.invalidateAsyncState();
+      if (ticket !== this.stateSeq) return;
       try {
         const opened = openDoc(this.model, node);
         // DEVICE 元数据无几何;显示换算基准回 sch 族尺度(#unit-toggle)
@@ -1039,6 +1264,7 @@ export class Shell {
         this.constantStrokes = [];
         this.layerVisible.clear();
         this.selected = null;
+        this.selectedObjects = [];
         this.clearSelShapes();
         this.activeLayerId = null;
         this.curNode = node;
@@ -1058,7 +1284,7 @@ export class Shell {
         this.rightForced = true;
         this.applyChrome();
       } catch (err) {
-        this.fail(err);
+        this.reportCurrentFailure(err);
       }
     }
   }
@@ -1066,8 +1292,8 @@ export class Shell {
   /** open a doc node by id (also used by the postMessage bridge) */
   openNodeId(nodeId: string): boolean {
     const node = this.model?.openables.get(nodeId);
-    if (!node) return false;
-    void this.openNode(node);
+    if (!node) { this.invalidateAsyncState(); return false; }
+    void this.openNodeAndWait(nodeId);
     return true;
   }
 
@@ -1079,10 +1305,141 @@ export class Shell {
    * guards; a host that needs ordering awaits this instead.
    */
   async openNodeAndWait(nodeId: string): Promise<boolean> {
+    const ticket = this.invalidateAsyncState(); // before annotation guards can refuse/reenter
     const node = this.model?.openables.get(nodeId);
-    if (!node) return false;
-    await this.openNode(node);
-    return this.curNode?.id === node.id && this.currentOpened !== null;
+    if (!node || ticket !== this.stateSeq || this.destroyed) return false;
+    try { await this.openWithTicket(node, ticket); } catch (err) {
+      if (ticket === this.stateSeq) this.reportCurrentFailure(err);
+      return false;
+    }
+    if (this.stateSeq !== ticket) return false;
+    const done = this.lastOpen;
+    return done?.ticket === this.stateSeq && done.nodeId === nodeId && done.ok
+      && this.curNode === node && this.currentOpened?.self.uuid === node.uuid;
+  }
+
+  /**
+   * B2b exact current-page highlight. Resolves `ref` against the open page's
+   * own component records only — never searches another page, never renames
+   * or folds case, and never moves the camera or changes zoom. A successful
+   * highlight is the sole authority for a later `locateCurrent` with the same
+   * generation. The returned identity names the object that was actually
+   * highlighted; `offscreen` reports whether its box is outside the viewport.
+   */
+  highlightCurrent(ref: ScopedSelectionRef, generation: ScopedGeneration): ScopedHighlightResult {
+    if (!validGeneration(generation)) return { status: 'rejected', reason: 'invalid-generation' };
+    if (this.scopedGeneration !== generation) return { status: 'rejected', reason: 'stale-generation', stale: true };
+    if (!validRef(ref)) return { status: 'rejected', reason: 'invalid-ref' };
+    if (!this.currentOpened || !this.curNode) return { status: 'rejected', reason: 'no-document' };
+    const opened = this.currentOpened;
+    // A record on this page carrying that designator, and the rendered object
+    // for it, must both exist and must be unique.
+    const resolved = this.resolveUniqueVisible(ref);
+    if ('reason' in resolved) return { status: 'rejected', reason: resolved.reason };
+    const object = resolved.object;
+    // Highlight only: an explicit view is kept so later automatic re-fits do
+    // not silently move the camera after a selection.
+    this.userView = true;
+    const ticket = this.stateSeq;
+    this.selectMany([object]);
+    if (ticket !== this.stateSeq || this.scopedGeneration !== generation) {
+      return { status: 'rejected', reason: 'stale-generation', stale: true };
+    }
+    if (this.selected !== object || this.selectedObjects.length !== 1) return { status: 'rejected', reason: 'not-selected' };
+    this.scopedSelection = { generation, object, ref: { ...ref } };
+    return {
+      status: 'highlighted', generation, documentId: opened.self.uuid, nodeId: this.curNode.id,
+      objectId: object.id, designator: ref.designator, kind: object.kind,
+      offscreen: this.isObjectOffscreen(object),
+    };
+  }
+
+  /**
+   * B2b explicit locate. Re-validates the current selection against the live
+   * page and the still-authorised scoped highlight before moving the camera;
+   * never re-selects, never searches another page and never reveals layers.
+   */
+  locateCurrent(ref: ScopedSelectionRef, generation: ScopedGeneration, options?: FitSelectionOptions): ScopedLocateResult {
+    if (!validGeneration(generation)) return { status: 'rejected', reason: 'invalid-generation' };
+    if (this.scopedGeneration !== generation) {
+      return { status: 'rejected', reason: 'stale-generation', stale: true };
+    }
+    if (!validRef(ref)) return { status: 'rejected', reason: 'invalid-ref' };
+    if (!this.model || !this.currentOpened || !this.curNode) return { status: 'rejected', reason: 'no-document' };
+    if (ref.documentId !== this.currentOpened.self.uuid || ref.documentId !== this.curNode.uuid) {
+      return { status: 'rejected', reason: 'wrong-document' };
+    }
+    const auth = this.scopedSelection;
+    if (!auth || auth.generation !== generation) return { status: 'rejected', reason: 'not-selected' };
+    // Re-resolve the reference against current data: the visible selection must
+    // still be the same unique object, with unchanged identity fields.
+    const resolved = this.resolveUniqueVisible(ref);
+    if ('reason' in resolved) return { status: 'rejected', reason: resolved.reason };
+    const object = resolved.object;
+    if (object !== auth.object || auth.ref.designator !== ref.designator
+      || (auth.ref.objectId !== undefined && auth.ref.objectId !== object.id)) {
+      return { status: 'rejected', reason: 'not-selected' };
+    }
+    if (this.selected !== object || this.selectedObjects.length !== 1 || this.selectedObjects[0] !== object) {
+      return { status: 'rejected', reason: 'not-selected' };
+    }
+    const fit = this.fitSelection(options);
+    if (!fit.applied) return { status: 'rejected', reason: 'fit-refused', fit };
+    return {
+      status: 'located', generation, documentId: this.currentOpened.self.uuid, nodeId: this.curNode.id,
+      objectId: object.id, designator: ref.designator, kind: object.kind, fit,
+    };
+  }
+
+  /** shared current-page re-resolution: exact designator on this page's own
+   *  records, unique rendered object for it, requested objectId agreement, and
+   *  visibility of both the object and its layer/ancestors */
+  private resolveUniqueVisible(ref: ScopedSelectionRef):
+    | { object: RenderObject }
+    | { reason: 'no-document' | 'wrong-document' | 'unknown-designator' | 'ambiguous-designator' | 'wrong-object' | 'not-rendered' | 'hidden-selection' } {
+    if (!this.model || !this.currentOpened || !this.curNode) return { reason: 'no-document' };
+    if (ref.documentId !== this.currentOpened.self.uuid || ref.documentId !== this.curNode.uuid) {
+      return { reason: 'wrong-document' };
+    }
+    const opened = this.currentOpened;
+    // Current-page designator index built from the page's own ATTR records with
+    // the snapshot rule: only ATTR records parenting this record, string keys,
+    // the first stated value per key wins, no library defaults, no case folding.
+    const designators = new Map<string, string>();
+    for (const r of opened.self.recs) {
+      const { parentId, key, value } = r.data;
+      if (r.type === 'ATTR' && key === 'Designator' && typeof parentId === 'string' && !designators.has(parentId)) {
+        designators.set(parentId, typeof value === 'string' ? value : '');
+      }
+    }
+    const matches = opened.self.recs.filter(r => r.type === 'COMPONENT' && designators.get(r.id) === ref.designator);
+    if (!matches.length) return { reason: 'unknown-designator' };
+    if (matches.length !== 1) return { reason: 'ambiguous-designator' };
+    const id = matches[0].id;
+    if (ref.objectId !== undefined && ref.objectId !== id) return { reason: 'wrong-object' };
+    const rendered = this.objects.filter(o => o.rec.type === 'COMPONENT' && o.rec.id === id && o.id === id);
+    if (rendered.length > 1) return { reason: 'ambiguous-designator' };
+    if (!rendered.length) return { reason: 'not-rendered' };
+    const object = rendered[0];
+    const layerKey = object.layerKey ?? (object.rec.data.layerId != null ? String(object.rec.data.layerId) : null);
+    if (layerKey != null && this.layerVisible.get(layerKey) === false) return { reason: 'hidden-selection' };
+    for (let node: typeof object.node | null | undefined = object.node; node; node = node.parent as typeof node | null) {
+      if (node.visible === false) return { reason: 'hidden-selection' };
+      if (node === this.currentRoot) break;
+    }
+    return { object };
+  }
+
+  /** true when the object's body box is entirely outside the current canvas
+   *  viewport (or has no usable box, so it cannot be shown there) */
+  private isObjectOffscreen(object: RenderObject): boolean {
+    const b = object.bbox;
+    const w = this.canvasHost.clientWidth, h = this.canvasHost.clientHeight;
+    if (!b || w <= 0 || h <= 0 || ![b.minX, b.minY, b.maxX, b.maxY].every(Number.isFinite)
+      || b.minX > b.maxX || b.minY > b.maxY) return true;
+    const { scale, cx, cy } = this.camera.getView();
+    return b.maxX < cx - w / (2 * scale) || b.minX > cx + w / (2 * scale)
+      || b.maxY < cy - h / (2 * scale) || b.minY > cy + h / (2 * scale);
   }
 
   /**
@@ -1134,12 +1491,14 @@ export class Shell {
         if (keys.size && (!best || keys.size > best.keys.size)) best = { page, keys };
       }
       if (best) {
-        await this.openNode(best.page);
+        if (!await this.openNodeAndWait(best.page.id) || this.curNode !== best.page) return 0;
         result = collect();
       }
     }
     if (!result.objects.length) return 0;
+    const ticket = this.stateSeq;
     this.selectMany(result.objects);
+    if (this.stateSeq !== ticket) return 0;
     let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
     for (const o of result.objects) {
       if (!o.bbox) continue;
@@ -1187,13 +1546,13 @@ export class Shell {
       const pageId = id.slice(0, sep);
       compId = id.slice(sep + 2);
       if (this.curNode?.id !== pageId) {
-        const node = this.model?.openables.get(pageId);
-        if (node) await this.openNode(node);
+        if (!await this.openNodeAndWait(pageId) || this.curNode?.id !== pageId) return;
       }
     }
     const obj = this.objects.find((o) => o.id === compId) ?? null;
+    const ticket = this.stateSeq;
     this.select(obj);
-    if (obj && center && obj.bbox) {
+    if (ticket === this.stateSeq && obj && center && obj.bbox) {
       const b = obj.bbox;
       this.camera.centerOn((b.minX + b.maxX) / 2, (b.minY + b.maxY) / 2);
     }
@@ -1295,6 +1654,9 @@ export class Shell {
     const primary = objects[0] ?? null;
     this.selected = primary;
     this.selectedObjects = objects.slice();
+    // Any selection change outside the scoped highlight flow revokes the
+    // explicit-locate authority; highlightCurrent re-arms it after selecting.
+    this.scopedSelection = null;
     this.clearSelShapes();
     this.props.show(primary);
     this.objList.select(primary ? this.rowIdOf(primary.id) : null);
@@ -1540,6 +1902,7 @@ export class Shell {
   destroy(): void {
     if (this.destroyed) return;
     this.destroyed = true;
+    this.invalidateAsyncState();
     this.annotations.destroy();
     this.offUnit?.();
     this.dnd.destroy();
@@ -1547,6 +1910,20 @@ export class Shell {
     this.leafer.destroy();
     this.el.remove();
   }
+}
+
+/** A generation token is a non-empty bounded identifier (string or finite number). */
+function validGeneration(g: unknown): g is ScopedGeneration {
+  if (typeof g === 'number') return Number.isFinite(g);
+  return typeof g === 'string' && g.length > 0 && g.length <= 256;
+}
+
+function validRef(ref: unknown): ref is ScopedSelectionRef {
+  if (!ref || typeof ref !== 'object') return false;
+  const r = ref as { documentId?: unknown; designator?: unknown; objectId?: unknown };
+  return typeof r.documentId === 'string' && r.documentId.length > 0
+    && typeof r.designator === 'string' && r.designator.length > 0
+    && (r.objectId === undefined || (typeof r.objectId === 'string' && r.objectId.length > 0));
 }
 
 /** canvas background family for a document type */
