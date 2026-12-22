@@ -1,11 +1,12 @@
 // SPDX-License-Identifier: Apache-2.0
 // Original synthetic regression cases for BoardWeave's viewer adapter.
 // Reproduce from packages/viewer with its dependencies and esbuild on PATH (Bash):
-// d=$(mktemp -d); printf 'export class Group {}; export {Group as Line, Group as Text, Group as Rect, Group as Path, Group as Ellipse, Group as Image, Group as Leafer};' > "$d/scene.mjs"
+// d=$(mktemp -d); printf 'export class Group { constructor(a){Object.assign(this,a);this.children=[]} add(c){this.children.push(c);c.parent=this} remove(){if(this.parent)this.parent.children=this.parent.children.filter(c=>c!==this);this.parent=null} }; export {Group as Line, Group as Text, Group as Rect, Group as Path, Group as Ellipse, Group as Image, Group as Leafer};' > "$d/scene.mjs"
 // esbuild test/scoped-selection.test.ts --bundle --platform=node --format=esm --loader:.css=empty --alias:leafer-ui="$d/scene.mjs" --outfile="$d/tests.mjs" && node --test "$d/tests.mjs"
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { Shell } from '../src/ui/shell';
+import { Group } from 'leafer-ui';
 
 const noop = () => {};
 function input(id = 'A') {
@@ -68,6 +69,38 @@ test('highlight reports visibility but only explicit locate moves the camera', a
   assert.equal(s.camera.getView().cx, 105);
   s.clearSelection();
   assert.equal(s.locateCurrent(ref, 'g').reason, 'not-selected');
+});
+async function sceneReady() {
+  const s = await ready();
+  delete s.clearSelShapes; delete s.addSelShape;
+  s.overlay = new Group(); s.selShapes = []; s.docKind = 'pcb';
+  Object.assign(s.camera, { scale: 1, tx: 50, ty: 50 });
+  s.objects[0].bbox = { minX: -15, maxX: 15, minY: -5, maxY: 5 };
+  return s;
+}
+test('scoped PCB marker frames the body, labels the actual row, and clears as one object', async () => {
+  const s = await sceneReady(), before = s.camera.getView();
+  s.currentOpened.self.recs[1].data.value = 'CN27';
+  assert.equal(s.highlightCurrent({ ...ref, designator: 'CN27' }, 'g').status, 'highlighted');
+  const [marker] = s.overlay.children;
+  assert.equal(s.overlay.children.length, 1); assert.equal(marker.name, 'scoped-pcb-selection');
+  assert.deepEqual([marker.x, marker.y], [-15, -5]);
+  assert.equal(marker.children.filter((n: {name: string}) => n.name === 'corner-accent').length, 4);
+  const [dark, bright] = marker.children;
+  assert.deepEqual(dark.points, bright.points); assert.equal(dark.strokeWidth, 7); assert.equal(bright.strokeWidth, 3);
+  assert.equal(bright.stroke, '#44f5ed'); assert.deepEqual(bright.points.slice(2, 4), [-6, -6]);
+  const label = marker.children.find((n: {text?: string}) => n.text === 'CN27');
+  assert.ok(label.visible && label.y + label.height < -6); assert.deepEqual(s.camera.getView(), before);
+  s.camera.scale = s.camera.view.scale = 2; s.updateSelStroke();
+  assert.equal(marker.scaleX * s.camera.scale, 1); assert.equal(marker.scaleY * s.camera.scale, 1);
+  assert.equal(bright.strokeWidth, 3); assert.deepEqual(marker.children[3].points.slice(2, 4), [66, -6]);
+  s.clearSelection(); assert.equal(s.overlay.children.length, 0); s.updateSelStroke(); assert.equal(s.selShapes.length, 0);
+});
+test('ordinary PCB selection and scoped schematic selection retain their original outline', async () => {
+  const s = await sceneReady(); s.selectMany([s.objects[0]]);
+  assert.equal(s.selShapes.length, 1); assert.ok(s.selShapes[0].dashPattern.length);
+  s.docKind = 'sch'; assert.equal(s.highlightCurrent(ref, 'g').status, 'highlighted');
+  assert.equal(s.selShapes.length, 1); assert.ok(s.selShapes[0].dashPattern.length);
 });
 test('partially visible body is not offscreen', async () => {
   const s = await ready(); s.objects[0].bbox.minX = 49;

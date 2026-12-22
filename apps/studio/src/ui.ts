@@ -19,7 +19,7 @@ const C4_BANNER_TEXT =
 
 /** Purpose the page states about itself; it is a read-only local viewer. */
 const PURPOSE_TEXT =
-  '本页是只读快照查看器：所选文件夹仅在本页内存中读取，不会上传、不会写入任何服务。';
+  '只读查看工程包或文档文件夹。文件仅在本页内存中读取，不会上传或写回。';
 
 function el<K extends keyof HTMLElementTagNameMap>(
   tag: K,
@@ -69,6 +69,11 @@ export class StudioUi {
   private readonly root: HTMLElement;
 
   private readonly input: HTMLInputElement;
+  private readonly archiveInput: HTMLInputElement;
+  private readonly boardLabel: HTMLLabelElement;
+  private readonly boardPicker: HTMLSelectElement;
+  private readonly canvasHint: HTMLElement;
+  private readonly canvasPrompt: HTMLElement;
   private readonly dropZone: HTMLElement;
   private readonly reloadButton: HTMLButtonElement;
   private readonly filterInput: HTMLInputElement;
@@ -104,6 +109,14 @@ export class StudioUi {
     header.append(titles);
 
     const controls = el('div', 'topbar-controls');
+    const archiveLabel = el('label', 'file-label');
+    archiveLabel.append(el('span', 'file-label-text', '打开工程包'));
+    this.archiveInput = el('input', 'file-input');
+    this.archiveInput.type = 'file';
+    this.archiveInput.accept = '.epro2';
+    this.archiveInput.setAttribute('aria-label', '打开 .epro2 工程包');
+    archiveLabel.append(this.archiveInput);
+    controls.append(archiveLabel);
     const label = el('label', 'file-label');
     label.append(el('span', 'file-label-text', '选择文件夹'));
     this.input = el('input');
@@ -179,6 +192,11 @@ export class StudioUi {
 
     // left: documents
     const docs = section('文档', '快照中的文档与覆盖状态');
+    this.boardLabel = el('label', 'board-label', '当前板');
+    this.boardPicker = el('select', 'board-picker');
+    this.boardPicker.setAttribute('aria-label', '选择板');
+    this.boardLabel.append(this.boardPicker);
+    docs.body.append(this.boardLabel);
     this.documentList = el('ul', 'doc-list');
     docs.body.append(this.documentList);
     main.append(docs.root);
@@ -187,11 +205,16 @@ export class StudioUi {
     const viewerPanel = el('section', 'panel panel-viewer');
     const viewerHead = el('div', 'panel-head');
     viewerHead.append(el('h2', 'panel-title', '画布'));
-    viewerHead.append(el('span', 'panel-hint', HIGHLIGHT_RULE_TEXT));
+    this.canvasHint = el('span', 'panel-hint', HIGHLIGHT_RULE_TEXT);
+    viewerHead.append(this.canvasHint);
     viewerPanel.append(viewerHead);
     this.viewerHost = el('div', 'viewer-host');
     this.viewerHost.id = 'viewer-host';
-    viewerPanel.append(this.viewerHost);
+    const canvasArea = el('div', 'canvas-area');
+    this.canvasPrompt = el('p', 'canvas-prompt');
+    this.canvasPrompt.hidden = true;
+    canvasArea.append(this.viewerHost, this.canvasPrompt);
+    viewerPanel.append(canvasArea);
     main.append(viewerPanel);
 
     // right: device tree + details + diagnostics
@@ -251,8 +274,16 @@ export class StudioUi {
       this.input.value = '';
     });
 
+    this.archiveInput.addEventListener('change', () => {
+      const file = this.archiveInput.files?.item(0);
+      this.archiveInput.value = '';
+      if (file) void this.studio.openArchive(file);
+    });
+    this.boardPicker.addEventListener('change', () => {
+      if (this.boardPicker.value) this.studio.chooseBoard(this.boardPicker.value);
+    });
     this.reloadButton.addEventListener('click', () => {
-      this.input.click();
+      (this.studio.view().archiveMode ? this.archiveInput : this.input).click();
     });
 
     this.dropZone.addEventListener('click', () => {
@@ -332,10 +363,19 @@ export class StudioUi {
     this.renderProblems(view);
     this.renderSkipped(view);
 
+    const activePage = view.documents.find((doc) => doc.active);
+    this.canvasHint.textContent = view.archiveMode ? '点击当前页器件仅高亮，不居中、不缩放。' : HIGHLIGHT_RULE_TEXT;
+    const waiting = view.archiveMode && !activePage;
+    this.canvasPrompt.hidden = !waiting;
+    this.viewerHost.style.visibility = waiting ? 'hidden' : '';
+    this.canvasPrompt.textContent = view.activeBoardRef ? '选择左侧文档以打开画布。' : '先选择板，再选择文档。';
+    this.archiveInput.disabled = this.input.disabled = view.busy;
+    this.reloadButton.title = view.archiveMode ? '重新选择工程包' : '重新选择文件夹';
     this.reloadButton.disabled = view.busy;
     this.locateButton.disabled = view.busy || !view.canLocate;
     this.clearButton.disabled = view.busy || !view.canClear;
-    this.filterInput.disabled = !view.hasSnapshot;
+    this.filterInput.disabled = view.busy || !view.hasSnapshot || (view.archiveMode && !activePage);
+    this.locateButton.title = view.archiveMode ? '工程包模式暂不支持定位' : '打开文档并缩放到器件（可能裁掉框外内容）';
     if (this.filterInput.value !== view.deviceFilter && document.activeElement !== this.filterInput) {
       this.filterInput.value = view.deviceFilter;
     }
@@ -360,9 +400,15 @@ export class StudioUi {
   }
 
   private renderDocuments(view: StudioView): void {
+    this.boardLabel.hidden = !view.archiveMode;
+    this.boardPicker.replaceChildren(new Option('请选择板', ''));
+    this.boardPicker.options[0].disabled = true;
+    for (const board of view.boards) this.boardPicker.add(new Option(board.title, board.boardRef));
+    this.boardPicker.value = view.activeBoardRef ?? '';
+    this.boardPicker.disabled = view.busy || !view.boards.length;
     this.documentList.replaceChildren();
     if (view.documents.length === 0) {
-      const empty = el('li', 'empty', '文档列表为空（尚未载入快照）。');
+      const empty = el('li', 'empty', view.archiveMode ? (view.activeBoardRef ? '当前板没有可列出的文档。' : '选择板后显示其文档。') : '文档列表为空（尚未载入快照）。');
       this.documentList.append(empty);
       return;
     }
@@ -372,7 +418,9 @@ export class StudioUi {
 
       const button = el('button', 'doc-button');
       button.type = 'button';
-      button.disabled = !document.openable;
+      button.disabled = view.busy || !document.openable;
+      button.setAttribute('aria-pressed', String(document.active));
+      button.title = document.label;
       if (!document.openable) {
         button.title = '查看器中没有该文档的可渲染节点；数据仍列在此处。';
       }
@@ -402,7 +450,15 @@ export class StudioUi {
   }
 
   private renderDevices(view: StudioView): void {
+    const scrollTop = this.deviceList.scrollTop;
+    const focusedId = this.deviceList.contains(document.activeElement)
+      ? (document.activeElement as HTMLElement).dataset.deviceId : undefined;
+    let restoreFocus: HTMLButtonElement | undefined;
     this.deviceList.replaceChildren();
+    if (view.archiveMode && !view.documents.some((doc) => doc.active)) {
+      this.deviceSummary.textContent = '打开文档后可按位号筛选器件。';
+      return;
+    }
     if (!view.hasSnapshot) {
       this.deviceSummary.textContent = '尚无器件（尚未载入快照）。';
       return;
@@ -424,7 +480,7 @@ export class StudioUi {
 
     for (const group of view.deviceGroups) {
       const details = el('details', 'device-group');
-      details.open = view.deviceGroups.length <= 2;
+      details.open = view.deviceGroups.length <= 2 || group.devices.some((row) => row.selected || row.deviceId === focusedId);
       const summaryRow = el('summary', 'device-group-head');
       summaryRow.append(el('span', 'device-group-title', group.label));
       summaryRow.append(chip(group.badge, group.badge === '完整' ? 'ok' : group.badge === '部分' ? 'partial' : group.badge === '失败' ? 'failed' : 'uncovered'));
@@ -440,13 +496,18 @@ export class StudioUi {
         if (device.selected) item.classList.add('device-item-selected');
         const button = el('button', 'device-button');
         button.type = 'button';
+        button.dataset.deviceId = device.deviceId;
+        button.setAttribute('aria-pressed', String(device.selected));
+        button.title = `${device.designatorText} · ${device.deviceId}`;
+        if (device.deviceId === focusedId) restoreFocus = button;
         button.append(el('span', 'device-designator', device.designatorText));
+        if (device.selected) button.append(el('span', 'selected-label', '已选'));
         button.append(el('span', 'device-pins', device.pinsText));
         if (!device.designatorKnown) button.classList.add('device-button-unknown');
         button.addEventListener('click', () => {
           // The row passes identity only: the state machine looks the device up
           // in its own snapshot, so a stale row can never select a stale device.
-          this.studio.selectDevice(device.deviceId);
+          this.studio.selectDevice(device.deviceId, device.selectionKey);
         });
         item.append(button);
         list.append(item);
@@ -459,6 +520,15 @@ export class StudioUi {
       }
       this.deviceList.append(details);
     }
+    this.deviceList.scrollTop = scrollTop;
+    restoreFocus?.focus({ preventScroll: true });
+    // Only move the list, never the page or the viewer, to keep its focused row visible.
+    if (restoreFocus) {
+      const row = restoreFocus.getBoundingClientRect();
+      const list = this.deviceList.getBoundingClientRect();
+      if (row.top < list.top) this.deviceList.scrollTop += row.top - list.top;
+      else if (row.bottom > list.bottom) this.deviceList.scrollTop += row.bottom - list.bottom;
+    }
   }
 
   private renderDetail(view: StudioView): void {
@@ -467,7 +537,7 @@ export class StudioUi {
     this.detailBody.append(field('确认', view.confirmationText));
 
     if (view.pins.length === 0) {
-      const note = view.canLocate
+      const note = view.canLocate || view.deviceGroups.some((group) => group.devices.some((row) => row.selected))
         ? '该器件没有可显示的引脚（快照未提供引脚集合）。'
         : '尚未选择器件，或选择未被允许。';
       this.detailBody.append(el('p', 'empty', note));

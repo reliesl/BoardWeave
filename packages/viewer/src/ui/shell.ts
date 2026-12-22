@@ -7,7 +7,7 @@
  * hidden until a primitive is selected or layers exist. Both columns resize.
  * The single stateful component used by main.ts (standalone) and embed.ts.
  */
-import { Leafer, Group, Rect, Line } from 'leafer-ui';
+import { Leafer, Group, Rect, Line, Text } from 'leafer-ui';
 import '../styles.css';
 import type { ProjectModel, TreeNode, OpenedDoc, Rec } from '../core/types';
 import { loadFromFiles, loadFromMap } from '../core/parse/container';
@@ -229,7 +229,9 @@ export class Shell {
   /** Full current selection, including batch designator hits (primary stays unchanged). */
   private selectedObjects: RenderObject[] = [];
   /** 选中高亮图形(bbox 控制框或沿路径的高亮线,#select-box-path) */
-  private selShapes: (Rect | Line)[] = [];
+  private selShapes: (Rect | Line | Group)[] = [];
+  /** Only the single scoped PCB marker uses screen-sized corners and a label. */
+  private layoutPcbMarker: (() => void) | null = null;
   /** 当前激活图层 id(图层面板点击行时的拾取优先层,#pick-active-layer) */
   private activeLayerId: string | null = null;
   /** 图层显隐按文档缓存(node id → 层 id → 是否可见,#layer-state):
@@ -1341,7 +1343,7 @@ export class Shell {
     // not silently move the camera after a selection.
     this.userView = true;
     const ticket = this.stateSeq;
-    this.selectMany([object]);
+    this.selectMany([object], ref.designator);
     if (ticket !== this.stateSeq || this.scopedGeneration !== generation) {
       return { status: 'rejected', reason: 'stale-generation', stale: true };
     }
@@ -1650,7 +1652,7 @@ export class Shell {
   }
 
   /** highlight one or more objects; the first is the primary selection */
-  private selectMany(objects: RenderObject[]): void {
+  private selectMany(objects: RenderObject[], scopedDesignator?: string): void {
     const primary = objects[0] ?? null;
     this.selected = primary;
     this.selectedObjects = objects.slice();
@@ -1660,13 +1662,20 @@ export class Shell {
     this.clearSelShapes();
     this.props.show(primary);
     this.objList.select(primary ? this.rowIdOf(primary.id) : null);
-    for (const obj of objects) this.addSelShape(obj);
+    for (const obj of objects) this.addSelShape(obj, scopedDesignator);
     this.applyChrome(); // properties panel appears on first pick (#1)
     this.events.onSelect?.(primary);
   }
 
   /** one selection outline: rotated corners / path / bbox depending on the object */
-  private addSelShape(obj: RenderObject): void {
+  private addSelShape(obj: RenderObject, scopedDesignator?: string): void {
+    if (scopedDesignator && this.docKind === 'pcb' && obj.kind === 'component' && obj.bbox) {
+      const b = obj.bbox;
+      if ([b.minX, b.maxX, b.minY, b.maxY].every(Number.isFinite) && b.maxX >= b.minX && b.maxY >= b.minY) {
+        this.addPcbMarker(obj, b, scopedDesignator);
+        return;
+      }
+    }
     const selStroke = (this.docKind === 'pcb' || this.docKind === 'footprint' || this.docKind === 'panel') ? '#c9ccd1' : '#2563eb';
     const s = this.camera.scale;
     // 恒定像素虚线(4 开 3 关),任意缩放下线宽与疏密不变
@@ -1706,12 +1715,58 @@ export class Shell {
     }
   }
 
+  /** Open corners leave the copper and pads readable. The group lives in world
+   *  space; its children use CSS pixels, including the gap, strokes and tag. */
+  private addPcbMarker(obj: RenderObject, b: NonNullable<RenderObject['bbox']>, designator: string): void {
+    const ink = '#102329', cyan = '#44f5ed';
+    const group = new Group({ name: 'scoped-pcb-selection', x: b.minX, y: b.minY, hittable: false });
+    const corners = Array.from({ length: 4 }, () => {
+      const edge = new Line({ name: 'corner-underlay', stroke: ink, strokeWidth: 7, hittable: false });
+      const face = new Line({ name: 'corner-accent', stroke: cyan, strokeWidth: 3, hittable: false });
+      group.add(edge); group.add(face);
+      return { edge, face };
+    });
+    const width = Math.max(44, Math.min(212, designator.length * 10 + 16)), height = 23;
+    const tag = new Rect({ width, height, fill: cyan, stroke: ink, strokeWidth: 2, cornerRadius: 3, hittable: false });
+    const label = new Text({ text: designator, width: width - 8, height, fill: ink, fontSize: 15,
+      fontFamily: 'Consolas, monospace', fontWeight: 'bold', textAlign: 'center', verticalAlign: 'middle',
+      textWrap: 'none', textOverflow: 'ellipsis', hittable: false });
+    group.add(tag); group.add(label);
+    this.layoutPcbMarker = () => {
+      group.visible = !this.isObjectOffscreen(obj);
+      if (!group.visible) return;
+      const s = this.camera.scale;
+      group.scaleX = group.scaleY = 1 / s;
+      const left = -6, top = -6, right = (b.maxX - b.minX) * s + 6, bottom = (b.maxY - b.minY) * s + 6;
+      const arm = Math.min(16, (right - left) / 3, (bottom - top) / 3);
+      corners.forEach(({ edge, face }, i) => {
+        const x = i % 2 ? right : left, y = i >= 2 ? bottom : top;
+        const points = [x + (i % 2 ? -arm : arm), y, x, y, x, y + (i >= 2 ? -arm : arm)];
+        edge.points = points; face.points = points;
+      });
+      // Prefer above the top-left corner, then below. If neither fits, keep
+      // the bracket but omit the badge rather than obscuring the component.
+      const originX = b.minX * s + this.camera.tx, originY = b.minY * s + this.camera.ty;
+      const above = top - height - 4, below = bottom + 4;
+      const y = originY + above >= 2 ? above : below;
+      tag.visible = label.visible = this.canvasHost.clientWidth >= width + 4 && originY + y >= 2
+        && originY + y + height <= this.canvasHost.clientHeight - 2;
+      tag.x = Math.max(2 - originX, Math.min(left, this.canvasHost.clientWidth - originX - width - 2));
+      tag.y = label.y = y; label.x = tag.x + 4;
+    };
+    this.layoutPcbMarker();
+    this.selShapes.push(group);
+    this.overlay.add(group);
+  }
+
   private clearSelShapes(): void {
+    this.layoutPcbMarker = null;
     for (const n of this.selShapes) n.remove();
     this.selShapes = [];
   }
 
   private updateSelStroke(): void {
+    if (this.layoutPcbMarker) { this.layoutPcbMarker(); return; }
     const s = this.camera.scale;
     for (const n of this.selShapes) {
       (n as any).strokeWidth = 2 / s;

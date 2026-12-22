@@ -99,6 +99,19 @@ These are reader tests, not a browser or selection lifecycle test.
   failure, recovery, supersession, identity, visibility and camera decisions.
   They use scene doubles, not pixel rendering or an end-user Studio session.
 
+## 7. Changed — a legible marker for scoped PCB components
+
+- `src/ui/shell.ts`: when a current-page PCB highlight resolves a component
+  with usable body bounds, draw four solid cyan corners on a dark underlay,
+  six CSS pixels outside the body, with the matched designator in an external
+  tag. The center remains transparent. Zooming keeps the corner strokes and
+  text screen-sized. The tag moves below the body if there is no room above,
+  and is omitted when neither fits. Clearing selection removes the whole marker.
+  This is paint only: no camera movement, no change to identity checks, and
+  no restyling of schematic, free-pick, or batch selections.
+- `test/scoped-selection.test.ts`: synthetic scene checks cover the corners,
+  label, zoom and clear behavior, and preservation of the ordinary outline.
+
 No other upstream source files were modified. Outside `src/`, `package.json`
 was adapted for vendoring (renamed, marked private, scripts dropped, runtime
 dependencies moved to `peerDependencies`); `index.html`, `tsconfig.json` and

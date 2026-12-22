@@ -1,13 +1,19 @@
-# @boardweave/studio（M1-C 宿主：最小只读工作室）
+# @boardweave/studio（本地只读工作室）
 
-最小只读宿主：在本机浏览器里读取一个工程文件夹，构建只读快照，并用 BoardWeave 画布
+在本机浏览器里读取一个 `.epro2` 工程包或工程文档文件夹，构建只读快照，并用 BoardWeave 画布
 （`@boardweave/viewer`）显示。**没有任何上传、没有网络请求、没有本地存储**：文件只在这一
 个标签页的内存里解析。
 
 本包是 GPL-3.0-only（仓库根为 GPL-3.0）。`packages/viewer` 是 Apache-2.0 的上游代码，
 按原样复用，其许可头与本包无关，请勿互相搬运。
 
-## 它做什么
+## 打开单个工程包
+
+1. 点击「打开工程包」，从本机选择一个 `.epro2`；此入口不接受文件夹。
+2. 在文档面板的「当前板」下拉框中选择目标板，再点击该板的目标文档。不会自动选中第一板或打开第一页。
+3. 在器件面板按位号或器件标识筛选，点击器件行（键盘也可用 Enter 或空格）。宿主校验当前作用域、查看器确认命中后才高亮；不会居中或改变倍率。选中行标注「已选」，状态区显示结果。工程包模式暂不提供「定位」。
+
+## 文件夹模式
 
 1. **打开输入**：`<input type="file" webkitdirectory>` 文件夹选择器，或把文件夹拖到页面
    上。每个文件读成 `Uint8Array`，以「相对路径（正斜杠）」为键放进 `Map<string, Uint8Array>`。
@@ -21,7 +27,7 @@
    `loadMap(map)`，然后遍历 `getModel()` 的 openables 建立 `uuid → nodeId`，以便按快照
    的文档标识打开文档。
 
-## 选择语义（必须与实现一致）
+## 文件夹模式的选择语义
 
 - 点击器件行**只做校验**：调用
   `guardSelection(index, { snapshotRevision, documentId, designator }, activeRevision)`，
