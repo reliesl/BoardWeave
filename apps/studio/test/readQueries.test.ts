@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { createReadQueryHost, type ReadPolicy } from '../src/readQueries.ts';
-import type { ProjectState, InstanceEndpointRef } from '../src/docIndex.ts';
+import { createCoordinatorQueryHost, type ProjectState, type InstanceEndpointRef } from '../src/docIndex.ts';
 
 // Names are deliberately not identities: two instances use the same design.
 const src = { projectId: 'source', documentId: 'sheet', componentId: 'socket' };
@@ -116,4 +116,73 @@ test('wiring review refuses stale references; duplicate, self and unbound are no
     assert.deepEqual(read(q),{ok:true,revision:3,tool:'wiring-review',value:{issues,electrical:'unsupported'}});
   }
   assert.deepEqual(read(wiring({...slot('alpha'),snapshot:'past'},null)),{ok:false,reason:'stale-source'});assert.equal(JSON.stringify(p),before);
+});
+
+test('proof bindings retain endpoint revisions when connection and request order differ', () => {
+  const p = connected('documented'), c = p.connections[0]!, proof = c.evidence[0]!;
+  const design = p.designs[0]!, beta = { ...design, designId: 'other', currentSnapshot: { ...design.currentSnapshot, revision: 's2' } };
+  const bindings = [{ endpoint: endpoint('beta','3'), revision: 's2' }, { endpoint: endpoint('alpha','3'), revision: 's1' }] as const;
+  const pair = [bindings[0].endpoint, bindings[1].endpoint] as const;
+  const data = { ...p, designs: [design,beta], instances: [p.instances[0]!,{ ...p.instances[1]!, designId: 'other' }],
+    connections: [{ ...c, endpoints: pair, evidence: [{ ...proof, endpoints: bindings }], confirmation: { ...c.confirmation!, endpoints: bindings } }] };
+  const q = traceQuery('3','device',8,['evidence']);
+  const result = setup(data,graphRule).read(q);
+  assert(result.ok && result.tool === 'signal-tracing');
+  assert.deepEqual(result.value.edges[0]?.source, { type:'evidence', connectionId:'bridge', evidence:[{
+    evidenceId:'proof',kind:'documented',bindings:[bindings[1],bindings[0]],
+  }] });
+  const reordered = { ...data, instances:[...data.instances].reverse(), designs:[...data.designs].reverse() };
+  assert.deepEqual(setup(reordered,graphRule).read(q),result);
+  const stale = { ...data, designs:[design,{ ...beta,currentSnapshot:{...beta.currentSnapshot,revision:'s3'} }] };
+  const stopped = setup(stale,graphRule).read(q);
+  assert(stopped.ok && stopped.tool === 'signal-tracing'); assert.deepEqual(stopped.value.edges, []);
+  assert.deepEqual(stopped.value.boundaries.map(b=>b.reason),['stale-confirmation','stale-evidence']);
+});
+
+test('an unrelated historical proof cannot change the visible result; a required hidden proof cannot enable a route', () => {
+  const p = connected('documented'), c = p.connections[0]!, ev = c.evidence[0]!;
+  const third = { ...p.instances[0]!, instanceId:'gamma', displayName:'Unselected copy' };
+  const old = { ...ev, evidenceId:'old-proof', endpoints:[ev.endpoints[0],{ endpoint:endpoint('gamma','3'),revision:'s1' }] as const };
+  const withHistory = {...p, instances:[...p.instances,third], connections:[{...c, evidence:[old,ev]}]};
+  const q = traceQuery('3','device',8,['evidence']);
+  assert.deepEqual(setup(withHistory,graphRule).read(q),setup(p,graphRule).read(q));
+  const restricted = {...withHistory, connections:[{...c,evidence:[old,ev],confirmation:{ ...c.confirmation!,evidenceIds:['old-proof'] }}]};
+  const without = {...withHistory,connections:[]};
+  assert.deepEqual(setup(restricted,graphRule).read(q),setup(without,graphRule).read(q));
+  assert.deepEqual(setup(withHistory,graphRule).read(traceQuery('3','device')),setup(p,graphRule).read(traceQuery('3','device')));
+});
+
+test('output limits for proofs and boundaries refuse the whole result; baseline pair errors are not proposal errors', () => {
+  const p = connected('documented'), c = p.connections[0]!, proof = c.evidence[0]!;
+  const proofs = ['one','two','three'].map(evidenceId=>({...proof,evidenceId}));
+  const many = {...p,connections:[{...c,evidence:proofs,confirmation:{...c.confirmation!,evidenceIds:proofs.map(e=>e.evidenceId)}}]};
+  const rule = {...graphRule,budget:2}; const {read} = setup(many,rule);
+  assert.deepEqual(read(traceQuery('3','device',2,['evidence'])),{ok:false,reason:'budget'});
+  assert(read(traceQuery('3','device',2)).ok); // omitted proof records do not consume the proof budget
+  const loose = { ...c,state:'draft' as const,confirmation:null,evidence:[],endpoints:[endpoint('alpha','3'),null] as const };
+  assert.deepEqual(setup({...p,connections:[loose]},rule).read(traceQuery('3','device',2)),{ok:false,reason:'budget'});
+  const bad = {...p,connections:[c,{...c,connectionId:'already-duplicated'}]};
+  assert.deepEqual(setup(bad,graphRule).read(wiring(slot('alpha','1'),slot('beta','1'))),{ok:false,reason:'invalid-project'});
+});
+
+test('the third instance stays isolated and removal restores the original query result', () => {
+  const p = connected('documented'), third = { ...p.instances[0]!, instanceId:'gamma' };
+  const active = {...p,instances:[...p.instances,third]}, rule = {...graphRule,instances:['alpha','beta','gamma']};
+  const empty = setup({...active,connections:[]},rule), linked = setup(active,rule);
+  const q = traceQuery('3'); const r = linked.read(q); assert(r.ok && r.tool==='signal-tracing');
+  assert.deepEqual(r.value.endpoints,[endpoint('alpha','3'),endpoint('beta','3')]);
+  const other = ask('signal-tracing',{ref:endpoint('gamma','3'),snapshot:'s1',limit:8});
+  assert.deepEqual(linked.read(other),empty.read(other));
+  const restored = setup({...active,connections:active.connections.filter(c=>c.connectionId!=='bridge')},rule);
+  assert.deepEqual(restored.read(q),empty.read(q));
+});
+
+test('coordinator adapter invalidates on revision change and equal-revision coordinator replacement', () => {
+  const view = (p:ProjectState) => ({revision:p.revision,read:()=>structuredClone(p)});
+  let owner = view(project());
+  const host = createCoordinatorQueryHost(()=>owner,()=>1), wire = {request:cmp()};
+  const g = host.issue(policy); assert(host.readQuery(g,wire).ok); assert(host.readQuery(g,wire).ok);
+  owner = view(project()); assert.deepEqual(host.readQuery(g,wire),{ok:false,reason:'stale-project'});
+  const fresh = host.issue(policy); owner.revision++; owner.read = ()=>({...project(),revision:owner.revision});
+  assert.deepEqual(host.readQuery(fresh,wire),{ok:false,reason:'stale-project'});
 });
