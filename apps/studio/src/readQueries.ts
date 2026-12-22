@@ -1,6 +1,6 @@
 // Local, structured reads. Only the trusted host retains issue/revoke and the
 // project provider. A request cannot supply its own project, policy or clock.
-import { sourceKey, validateProject, type InstanceEndpointRef, type ProjectState } from './docIndex.ts';
+import { connectionStatus, connectionStatuses, DomainError, endpointKey, trace, validateProject, type InstanceEndpointRef, type ProjectState } from './docIndex.ts';
 
 const tools = ['project-understanding', 'component-analysis', 'signal-tracing', 'wiring-review'] as const;
 const fields = ['names', 'nets', 'evidence'] as const;
@@ -120,11 +120,89 @@ function component(ctx: Context, args: unknown) {
     componentId: comp.componentId, snapshot: snapshot.revision, contentHash: doc.contentHash, coverage: doc.coverage, pins,
     ...(names ? { name: comp.displayName } : {}) };
 }
+// Filter BEFORE traversal. A path may not leave an allowed instance and then
+// re-enter elsewhere. Hidden connections must not even contribute a boundary.
+function scopedGraph({ project, policy }: Context): ProjectState {
+  const allowed = new Set(policy.instances), instances = project.instances.filter(i => allowed.has(i.instanceId));
+  const designs = new Set(instances.map(i => i.designId));
+  const visible = (e: InstanceEndpointRef | null) => e === null || allowed.has(e.instanceId);
+  return { projectId: project.projectId, deviceId: project.deviceId, revision: project.revision, instances,
+    designs: project.designs.filter(d => designs.has(d.designId)).map(d => ({ ...d, historySnapshots: [] })),
+    connections: project.connections.flatMap(c => {
+      if (!c.endpoints.every(visible) || (c.confirmation && !c.confirmation.endpoints.every(r => visible(r.endpoint)))) return [];
+      const evidence = c.evidence.filter(e => e.endpoints.every(r => visible(r.endpoint)));
+      // Do not resurrect a connection if a required proof is outside scope.
+      // Unselected historical proofs, however, must not alter visible topology.
+      const keep = new Set(evidence.map(e => e.evidenceId));
+      if (c.confirmation?.evidenceIds.some(id => !keep.has(id))) return [];
+      return [{ ...c, evidence }];
+    }),
+    notes: [], layouts: [], resources: [], schemes: [] };
+}
+function boundPin(ctx: Context, raw: unknown, snapshot: unknown): InstanceEndpointRef {
+  const ref = componentRef(raw, true);
+  need(ref.pinId !== undefined, 'schema'); lookup(ctx, ref, snapshot);
+  return { ...ref, pinId: ref.pinId };
+}
+function signal(ctx: Context, args: unknown) {
+  const a = record(args, ['ref', 'snapshot', 'limit'], ['mode']);
+  const mode = Object.hasOwn(a, 'mode') ? a.mode : 'device';
+  need(mode === 'device' || mode === 'planning', 'schema');
+  const limit = integer(a.limit, 1, ctx.policy.budget, 'budget');
+  const start = boundPin(ctx, a.ref, a.snapshot), graph = scopedGraph(ctx);
+  const result = trace(graph, start, { mode, maxVisited: limit });
+  need(result.edges.length <= ctx.policy.budget && result.boundaries.length <= ctx.policy.budget, 'budget');
+  let evidenceBudget = ctx.policy.budget;
+  const showEvidence = ctx.requested.includes('evidence');
+  const showNetId = ctx.requested.includes('nets') && ctx.requested.includes('names');
+  const endpoints = ordered(result.endpoints.map(item => item.endpoint), endpointKey);
+  const edges = result.edges.map(e => {
+    const s = e.source;
+    if (showEvidence && s.type === 'evidence') { evidenceBudget -= s.evidence.length; need(evidenceBudget >= 0, 'budget'); }
+    const source = s.type === 'net'
+      ? { type: s.type, instanceId: s.instanceId, revision: s.revision, ...(showNetId ? { netId: s.netId } : {}) }
+      : s.type === 'evidence'
+        ? { type: s.type, ...(showEvidence ? { connectionId: s.connectionId, evidence: ordered(s.evidence, v => v.evidenceId)
+          .map(v => ({ evidenceId: v.evidenceId, kind: v.kind, bindings: ordered(v.endpoints, r => endpointKey(r.endpoint)).map(r => ({ endpoint: { ...r.endpoint }, revision: r.revision })) })) } : {}) }
+        : { type: s.type };
+    const [from, to] = ordered([e.from, e.to], endpointKey);
+    return { from, to, source };
+  });
+  const boundaries = result.boundaries.map(b => ({ endpoint: b.endpoint, reason: b.reason,
+    ...(showEvidence && b.connectionId !== undefined ? { connectionId: b.connectionId } : {}) }));
+  const uncertain = boundaries.some(b => ['partial','uncovered','missing','deleted','ambiguous','unknown-component'].includes(b.reason));
+  const state = result.truncated ? 'truncated' : edges.length ? 'reachable' : uncertain ? 'unknown' : 'no-valid-path';
+  return { mode, state, endpoints, edges: ordered(edges, e => JSON.stringify([endpointKey(e.from), endpointKey(e.to), e.source])),
+    boundaries: ordered(boundaries, b => JSON.stringify([endpointKey(b.endpoint), b.reason, b.connectionId])), truncated: result.truncated };
+}
+function review(ctx: Context, args: unknown) {
+  const slots = list(record(args, ['pair']).pair, 2); need(slots.length === 2, 'schema');
+  const checked = slots.map(slot => {
+    if (slot === null) return null;
+    const v = record(slot, ['ref', 'snapshot']); return boundPin(ctx, v.ref, v.snapshot);
+  });
+  const graph = scopedGraph(ctx), issues: string[] = [];
+  connectionStatuses(graph); // an already inconsistent graph is not a fault in the proposed pair
+  // Validate a local proposal with the same rules as the coordinator. Do not
+  // confirm it, install it on the live state, or expose existing record IDs.
+  const used = new Set(graph.connections.map(c => c.connectionId));
+  let id = 'read-review'; while (used.has(id)) id += '_';
+  const probe = { connectionId: id, state: 'draft' as const, endpoints: [checked[0], checked[1]] as const, evidence: [], confirmation: null };
+  try {
+    const status = connectionStatus({ ...graph, connections: [...graph.connections, probe] }, id);
+    if (status.reasons.includes('unbound')) issues.push('unbound');
+  } catch (e) {
+    if (!(e instanceof DomainError) || !['DUPLICATE_CONNECTION','SELF_CONNECTION'].includes(e.code)) throw e;
+    issues.push(e.code === 'DUPLICATE_CONNECTION' ? 'duplicate' : 'self');
+  }
+  return { issues, electrical: 'unsupported' as const };
+}
 function dispatch(ctx: Context, tool: Tool, args: unknown) {
   switch (tool) {
     case 'project-understanding': return { tool, value: overview(ctx, args) };
     case 'component-analysis': return { tool, value: component(ctx, args) };
-    default: throw new Refusal('unsupported');
+    case 'signal-tracing': return { tool, value: signal(ctx, args) };
+    case 'wiring-review': return { tool, value: review(ctx, args) };
   }
 }
 

@@ -65,3 +65,55 @@ test('unknown fields, output destinations, stale references and oversized reques
   assert.deepEqual(setup(project(),{...policy,budget:1}).read(ask('project-understanding',{})),{ok:false,reason:'budget'});
   assert.deepEqual(read(ask('component-analysis',{snapshot:'s1',ref:endpoint('alpha','99')})),{ok:false,reason:'invalid-reference'});
 });
+
+const graphRule: ReadPolicy = {...policy, instances:['alpha','beta'], tools:['signal-tracing','wiring-review'],fields:['names','nets','evidence']};
+function connected(kind: 'documented'|'planning'): ProjectState {
+  const p=project(), endpoints=[endpoint('alpha','3'),endpoint('beta','3')] as const;
+  const revisions=endpoints.map(endpoint=>({endpoint,revision:'s1'})) as [{endpoint:InstanceEndpointRef;revision:string},{endpoint:InstanceEndpointRef;revision:string}];
+  const at='2025-04-01T00:00:00Z';
+  return {...p,connections:[{connectionId:'bridge',state:'confirmed',endpoints,
+    evidence:[{evidenceId:'proof',kind,applicableDeviceId:p.deviceId,endpoints:revisions,source:'PRIVATE-SOURCE',recordedAt:at}],
+    confirmation:{by:'operator',at,endpoints:revisions,evidenceIds:['proof']}}]};
+}
+const traceQuery=(pin:string,mode?:string,limit=8,fields:string[]=[])=>ask('signal-tracing',{
+  ref:endpoint('alpha',pin),snapshot:'s1',limit,...(mode===undefined?{}:{mode})},fields);
+const slot=(i:string,p='3')=>({ref:endpoint(i,p),snapshot:'s1'});
+const wiring=(left:unknown,right:unknown)=>ask('wiring-review',{pair:[left,right]});
+
+test('default device mode excludes planning links; a documented link works in device mode',()=>{
+  for(const kind of ['planning','documented'] as const){const {read}=setup(connected(kind),graphRule);
+    for(const mode of [undefined,'planning']){const r=read(traceQuery('3',mode,8,['evidence']));assert(r.ok&&r.tool==='signal-tracing');
+      const cross=kind==='documented'||mode==='planning';assert.equal(r.value.mode,mode??'device');assert.equal(r.value.state,cross?'reachable':'no-valid-path');
+      assert.deepEqual(r.value.endpoints,cross?[endpoint('alpha','3'),endpoint('beta','3')]:[endpoint('alpha','3')]);
+      assert.deepEqual(r.value.edges,cross?[{from:endpoint('alpha','3'),to:endpoint('beta','3'),source:{type:'evidence',connectionId:'bridge',evidence:[{evidenceId:'proof',kind,bindings:[{endpoint:endpoint('alpha','3'),revision:'s1'},{endpoint:endpoint('beta','3'),revision:'s1'}]}]}}]:[]);
+      assert.deepEqual(r.value.boundaries,cross?[]:[{endpoint:endpoint('alpha','3'),reason:'planning-only',connectionId:'bridge'}]);
+      assert(!JSON.stringify(r).includes('PRIVATE-SOURCE'));
+    }
+  }
+});
+test('isolation: a restricted instance and cross-scope link contribute neither edge nor boundary',()=>{
+  const rule={...graphRule,instances:['alpha']};for(const kind of ['planning','documented'] as const){const hidden=setup(connected(kind),rule),absent=setup(project(),rule);
+    for(const q of [traceQuery('3','device',8,['evidence']),traceQuery('3','planning',8,['evidence']),wiring(slot('alpha'),null)])assert.deepEqual(hidden.read(q),absent.read(q));
+    assert.deepEqual(hidden.read(wiring(slot('alpha'),slot('beta'))),hidden.read(wiring(slot('alpha'),slot('not-present'))));
+    assert.deepEqual(hidden.read(wiring(slot('alpha'),slot('beta'))),{ok:false,reason:'invalid-reference'});
+  }
+});
+test('trace states separate lack of an effective route, partial evidence and budget truncation',()=>{
+  const p=project(),{read}=setup(p,graphRule);const bare=read(traceQuery('1'));assert(bare.ok&&bare.tool==='signal-tracing');
+  assert.equal(bare.value.state,'reachable');assert.deepEqual(bare.value.endpoints,[endpoint('alpha','1'),endpoint('alpha','2')]);
+  assert.equal(bare.value.edges.length,1);assert(!JSON.stringify(bare).includes('PRIVATE-NET'));
+  const limited=read(traceQuery('1','device',1));assert(limited.ok&&limited.tool==='signal-tracing');assert.equal(limited.value.state,'truncated');assert(limited.value.truncated);
+  assert.deepEqual(limited.value.boundaries,[{endpoint:endpoint('alpha'),reason:'budget-exhausted'}]);
+  const none=read(traceQuery('3'));assert(none.ok&&none.tool==='signal-tracing');assert.equal(none.value.state,'no-valid-path');
+  const d=p.designs[0]!,s=d.currentSnapshot,partial={...p,designs:[{...d,currentSnapshot:{...s,documents:s.documents.map(doc=>({...doc,coverage:'partial' as const,coverageDetail:['missing page']}))}}]};
+  const unknown=setup(partial,graphRule).read(traceQuery('3'));assert(unknown.ok&&unknown.tool==='signal-tracing');assert.equal(unknown.value.state,'unknown');assert.equal(unknown.value.truncated,false);
+  assert.deepEqual(read(traceQuery('1',undefined,33)),{ok:false,reason:'budget'});
+});
+test('wiring review refuses stale references; duplicate, self and unbound are not electrical verdicts',()=>{
+  const p=connected('documented'),{read}=setup(p,graphRule),before=JSON.stringify(p);
+  for(const [q,issues] of [[wiring(slot('beta'),slot('alpha')),['duplicate']],[wiring(slot('alpha'),slot('alpha')),['self']],
+    [wiring(slot('alpha'),null),['unbound']],[wiring(slot('alpha','1'),slot('beta','1')),[]]] as const){
+    assert.deepEqual(read(q),{ok:true,revision:3,tool:'wiring-review',value:{issues,electrical:'unsupported'}});
+  }
+  assert.deepEqual(read(wiring({...slot('alpha'),snapshot:'past'},null)),{ok:false,reason:'stale-source'});assert.equal(JSON.stringify(p),before);
+});
