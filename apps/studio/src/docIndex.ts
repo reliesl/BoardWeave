@@ -46,6 +46,19 @@ import {
 export { resolveScopedDevice } from '../../../packages/snapshot/src/boardScope.ts';
 export type { BoardChoice, BoardScopeIndex, ExpectedDocument, IntakeSession, ScopedBoard, ArchiveLimits };
 
+/** Bind the row to its source, board instance, page load and exact record. */
+export function scopedRowKey(board: ScopedBoard, generation: string, device: SnapshotDevice): string {
+  const s = board.snapshot;
+  return JSON.stringify([board.provenance.archiveSha256, s.projectId, s.boardDesignId, s.boardInstanceId,
+    s.snapshotRevision, generation, device.documentId, device.deviceId]);
+}
+
+/** Snapshot component IDs namespace the source record ID by document; preserve its entire suffix. */
+export function scopedObjectId(documentId: string, deviceId: string): string | undefined {
+  const prefix = `cmp:${documentId}:`;
+  return deviceId.startsWith(prefix) ? deviceId.slice(prefix.length) || undefined : undefined;
+}
+
 export interface BoardIntakeOptions extends ArchiveLimits {
   /** Independent declarations can identify missing pages, not prove the whole inventory. */
   readonly expectedDocuments?: readonly ExpectedDocument[];

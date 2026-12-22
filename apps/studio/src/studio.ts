@@ -7,7 +7,9 @@
  * talks to a backend: the folder the operator picks lives in this tab's memory
  * only.
  *
- * Selection rules (deliberately strict):
+ * Archive mode loads one explicitly chosen board page through the scoped API.
+ * Its current-page row highlight never uses the folder mode's locate path.
+ * Folder compatibility rules:
  * - a device row click goes through `guardSelection` and nothing else. It does
  *   not open, highlight or move anything on the canvas;
  * - the viewer's `selectByDesignators` also centres the camera, so highlighting
@@ -21,7 +23,8 @@
  */
 
 import {
-  STUDIO_CHROME,
+  STUDIO_CHROME, prepareBoardIntake, resolveScopedDevice, scopedObjectId, scopedRowKey,
+  type BoardIntake, type ScopedBoard,
   buildStudioSnapshot,
   createViewer,
   guardSelection,
@@ -67,6 +70,7 @@ export interface DocumentRow {
 }
 
 export interface DeviceRow {
+  readonly selectionKey?: string;
   readonly deviceId: string;
   readonly designatorText: string;
   readonly designatorKnown: boolean;
@@ -110,6 +114,10 @@ export interface NoteRow {
 }
 
 export interface StudioView {
+  readonly archiveMode: boolean;
+  readonly boards: readonly { boardRef: string; title: string }[];
+  readonly activeBoardRef: string | null;
+  readonly instanceId: string | null;
   readonly hasSnapshot: boolean;
   readonly busy: boolean;
   readonly revisionText: string;
@@ -192,7 +200,15 @@ function errorMessage(error: unknown): string {
 }
 
 export class Studio {
-  private readonly viewer: EextViewer;
+  private viewer: EextViewer;
+  private readonly host: HTMLElement;
+  private archiveMode = false;
+  private intake: BoardIntake | null = null;
+  private board: ScopedBoard | null = null;
+  private pageGeneration = '';
+  private selectionFeedback = '';
+  // A row identity is not a locate permit; only retain a successful viewer receipt.
+  private scopedHit: { deviceId: string; key: string; nodeId: string } | null = null;
 
   private built: BuiltSnapshot | null = null;
   /**
@@ -221,12 +237,31 @@ export class Studio {
   /** Set by the host so the UI can re-render after every state change. */
   onChange: (() => void) | null = null;
 
-  constructor(host: HTMLElement) {
-    this.viewer = createViewer(host, {
+  private readonly viewerFactory: typeof createViewer;
+
+  constructor(host: HTMLElement, viewerFactory = createViewer) {
+    this.viewerFactory = viewerFactory;
+    this.host = host;
+    this.viewer = this.makeViewer();
+  }
+
+  private makeViewer(): EextViewer {
+    const source = this.loadToken;
+    if (this.archiveMode) return this.viewerFactory(this.host, { lang: 'zh', chrome: {
+      toolbar: false, left: false, right: false, annotations: false,
+    }, onSelect: () => {
+      // A direct canvas pick (even of the same component) revokes the viewer's
+      // scoped selection. Row highlights arm the host only after the call returns.
+      if (source !== this.loadToken || !this.scopedHit) return;
+      this.resetSelectionState();
+      this.setStatus('info', '画布选择已改变。要定位，请重新点击当前页的器件行。');
+    } });
+    return this.viewerFactory(this.host, {
       lang: 'zh',
       // A read-only host needs no annotation chrome; the canvas stays pure.
       chrome: STUDIO_CHROME,
       onLoaded: (model) => {
+        if (source !== this.loadToken) return;
         this.nodes = mapDocumentNodes(model);
         // The viewer opens the first openable document itself while building
         // the model; calling viewer.open() from this callback would collide
@@ -236,12 +271,81 @@ export class Studio {
         this.rerender();
       },
       onError: (error) => {
-        this.setStatus('error', `查看器报错：${errorMessage(error)}`);
+        if (source === this.loadToken) this.setStatus('error', `查看器报错：${errorMessage(error)}`);
       },
     });
   }
 
   // ---------- input ----------
+
+  private startSource(archiveMode: boolean): number {
+    ++this.loadToken;
+    this.viewer.destroy();
+    this.archiveMode = archiveMode;
+    this.viewer = this.makeViewer();
+    this.intake = this.board = this.built = this.nodes = null;
+    this.activeDocumentId = null;
+    this.activeRevision = this.pageGeneration = this.deviceFilter = this.emptyDocumentsText = '';
+    this.allDeviceById = new Map();
+    this.skippedFiles.length = 0;
+    this.resetSelectionState();
+    return this.loadToken;
+  }
+
+  async openArchive(file: File): Promise<void> {
+    const token = this.startSource(true);
+    this.setBusy(true, '正在解析本地工程包…');
+    try {
+      const intake = await prepareBoardIntake(file);
+      if (token !== this.loadToken) return;
+      if (!intake.ok) { this.setStatus('error', `${intake.stage}: ${intake.reason}`); return; }
+      this.intake = intake;
+      this.setStatus('info', '请选择要查看的板，再打开一份文档。');
+    } catch (error) {
+      if (token === this.loadToken) this.setStatus('error', errorMessage(error));
+    } finally { if (token === this.loadToken) this.setBusy(false); }
+  }
+
+  chooseBoard(boardRef: string): void {
+    const intake = this.intake;
+    if (!intake) return;
+    this.startSource(true);
+    this.intake = intake;
+    this.busy = false;
+    const result = intake.build([{ boardRef, instanceId: crypto.randomUUID() }]);
+    if (!result.ok) { this.setStatus('warn', result.reason); return; }
+    const board = result.boards[0];
+    if (!board) { this.setStatus('warn', '没有可查看的板。'); return; }
+    this.board = board;
+    this.activeRevision = board.snapshot.snapshotRevision;
+    this.built = { ...board, revision: this.activeRevision, skippedFiles: [], files: new Map() };
+    this.allDeviceById = collectDevices(board.snapshot);
+    this.setStatus('info', '已选择板，请打开一份文档。');
+  }
+
+  private async openScopedDocument(documentId: string): Promise<void> {
+    const board = this.board;
+    const generation = crypto.randomUUID();
+    this.pageGeneration = generation;
+    this.activeDocumentId = null;
+    this.resetSelectionState();
+    this.viewer.clearSelection();
+    const doc = board?.documents.find(d => d.documentId === documentId);
+    if (!doc) { this.setBusy(false); this.setStatus('warn', '该文档不属于当前板或不可用。'); return; }
+    this.setBusy(true, '正在打开所选文档…');
+    try {
+      const result = await this.viewer.loadScopedAndWait({ openDocumentId: documentId,
+        files: new Map([[doc.fileName, new TextEncoder().encode(doc.text)]]) }, generation);
+      if (this.pageGeneration !== generation) return;
+      if (result.status !== 'loaded' || result.generation !== generation || result.documentId !== documentId) {
+        this.setStatus('error', result.status === 'rejected' ? result.reason : 'wrong-document'); return;
+      }
+      this.activeDocumentId = documentId;
+      this.setStatus('info', `已打开 ${this.documentLabel(documentId)}，点击当前页器件可高亮。`);
+    } catch (error) {
+      if (this.pageGeneration === generation) this.setStatus('error', errorMessage(error));
+    } finally { if (this.pageGeneration === generation) this.setBusy(false); }
+  }
 
   async openFromPicker(files: FileList): Promise<void> {
     try {
@@ -281,7 +385,8 @@ export class Studio {
 
   /** Left list: show a document in the viewer and drop the selection state. */
   openDocument(documentId: string): void {
-    void this.openDocumentAndWait(documentId);
+    if (this.archiveMode) void this.openScopedDocument(documentId);
+    else void this.openDocumentAndWait(documentId);
   }
 
   private async openDocumentAndWait(documentId: string): Promise<void> {
@@ -343,7 +448,11 @@ export class Studio {
    * `activeRevision`; a refusal selects nothing and touches no canvas state.
    * No viewer call happens here on purpose — see `HIGHLIGHT_RULE_TEXT`.
    */
-  selectDevice(deviceId: string): void {
+  selectDevice(deviceId: string, selectionKey?: string): void {
+    if (this.archiveMode || selectionKey !== undefined) {
+      this.selectScoped(deviceId, selectionKey);
+      return;
+    }
     const built = this.built;
     if (built === null) {
       this.setStatus('warn', '尚未载入快照，无法选择器件。');
@@ -393,15 +502,73 @@ export class Studio {
     );
   }
 
-  /**
-   * Explicit 「定位」: the only place the studio opens, highlights or moves the
-   * camera, and only for the selection that is currently allowed.
-   *
-   * Order matters: open the gated document, highlight exactly the gated
-   * designator, and only then fit. A zero-match highlight stops the action
-   * before any camera move, so a missing designator cannot look like a found one.
-   */
+  /** Both archive actions resolve against the currently active source, instance and page. */
+  private resolveCurrentRow(deviceId: string, key?: string) {
+    const board = this.board, intake = this.intake, generation = this.pageGeneration;
+    const device = board?.index.deviceById.get(deviceId);
+    if (!board || !intake || !device || !generation || !key || this.busy || device.documentId !== this.activeDocumentId ||
+        board.provenance.archiveSha256 !== intake.index.digests.archiveSha256 ||
+        board.snapshot.projectId !== intake.index.projectId || board.boardRef !== board.snapshot.boardDesignId ||
+        board.instanceId !== board.snapshot.boardInstanceId || this.activeRevision !== board.snapshot.snapshotRevision ||
+        key !== scopedRowKey(board, generation, device)) return 'stale-scope';
+    const documentId = device.documentId, designator = statedText(device.designator) ?? '';
+    const decision = resolveScopedDevice(board, { snapshotRevision: this.activeRevision, documentId, designator });
+    if (decision.status === 'refused') return decision.reason;
+    const objectId = scopedObjectId(documentId, deviceId);
+    if (!objectId || decision.deviceId !== deviceId || decision.designator !== designator) return 'wrong-object';
+    return { decision, ref: { documentId, designator, objectId }, generation, key };
+  }
+
+  private refuseScoped(action: string, reason: string): void {
+    this.resetSelectionState();
+    this.viewer.clearSelection();
+    this.selectionFeedback = `${action}：${reason}`;
+    this.setStatus('warn', this.selectionFeedback);
+  }
+
+  private selectScoped(deviceId: string, key?: string): void {
+    const target = this.resolveCurrentRow(deviceId, key);
+    if (typeof target === 'string') return this.refuseScoped('未高亮', target);
+    this.scopedHit = null;
+    const { ref, decision, generation } = target;
+    const result = this.viewer.highlightCurrent(ref, generation);
+    if (result.status === 'rejected') return this.refuseScoped('未高亮', result.reason);
+    if (result.objectId !== ref.objectId || result.documentId !== ref.documentId || result.designator !== ref.designator ||
+        result.generation !== generation || result.kind !== 'component') return this.refuseScoped('未高亮', 'wrong-object');
+    this.decision = decision;
+    this.highlightApplied = true;
+    this.scopedHit = { deviceId, key: target.key, nodeId: result.nodeId };
+    this.selectionFeedback = `已高亮 ${ref.designator} · 对象 ${ref.objectId} · ${result.offscreen ? '位于视野外' : '镜头未移动'}`;
+    this.setStatus('info', this.selectionFeedback);
+  }
+
+  private locateScoped(): void {
+    const hit = this.scopedHit;
+    if (!hit) { this.setStatus('warn', '请先高亮当前页的器件，再定位。'); return; }
+    const target = this.resolveCurrentRow(hit.deviceId, hit.key);
+    if (typeof target === 'string') return this.refuseScoped('未定位', target);
+    const { ref, generation } = target;
+    try {
+      const result = this.viewer.locateCurrent(ref, generation);
+      if (this.scopedHit !== hit) return;
+      if (result.status === 'rejected') {
+        const detail = result.fit && !result.fit.applied ? ': ' + result.fit.reason : '';
+        return this.refuseScoped('未定位', result.reason + detail);
+      }
+      if (result.generation !== generation || result.nodeId !== hit.nodeId || result.documentId !== ref.documentId ||
+          result.objectId !== ref.objectId || result.designator !== ref.designator || result.kind !== 'component' || !result.fit.applied) {
+        return this.refuseScoped('定位结果未确认', 'wrong-object');
+      }
+      this.selectionFeedback = `已定位 ${ref.designator} · 对象 ${ref.objectId}`;
+      this.setStatus('info', this.selectionFeedback + '。按器件本体定位，框外位号与周边电路可能被裁切。');
+    } catch (error) {
+      if (this.scopedHit === hit) this.refuseScoped('定位出错', errorMessage(error));
+    }
+  }
+
   async locate(): Promise<void> {
+    if (this.archiveMode) return this.locateScoped();
+    // Folder compatibility: open, select by designator, then fit.
     const built = this.built;
     const decision = this.decision;
     if (built === null || decision === null || decision.status !== 'allowed') {
@@ -497,19 +664,22 @@ export class Studio {
   // ---------- loading ----------
 
   private async loadEntries(entries: readonly PathFile[]): Promise<void> {
+    const hadSnapshot = this.built !== null;
+    const stamp = this.startSource(false);
     this.setBusy(true, '正在读取文件…');
     try {
       const files = await readFilesIntoMap(entries);
+      if (stamp !== this.loadToken) return;
       this.skippedFiles.length = 0;
       this.emptyDocumentsText = '';
 
-      const hadSnapshot = this.built !== null;
       // A new snapshot invalidates the previous selection before anything else
       // happens, so no stale selection state can survive the reload.
       this.resetSelectionState();
       this.decision = null;
 
       const outcome = await buildStudioSnapshot(files);
+      if (stamp !== this.loadToken) return;
       if (!outcome.ok) {
         this.built = null;
         this.allDeviceById = new Map();
@@ -537,7 +707,7 @@ export class Studio {
       this.activeDocumentId = null;
       this.nodes = null;
 
-      const stamp = ++this.loadToken;
+      if (stamp !== this.loadToken) return;
       this.setBusy(true, '正在加载到查看器…');
       this.viewer.loadMap(new Map(built.files));
       if (stamp !== this.loadToken) return;
@@ -549,9 +719,9 @@ export class Studio {
           : `快照已载入，当前修订：${built.revision}。请先在左侧选择文档。`,
       );
     } catch (error) {
-      this.setStatus('error', `载入快照失败：${errorMessage(error)}`);
+      if (stamp === this.loadToken) this.setStatus('error', `载入快照失败：${errorMessage(error)}`);
     } finally {
-      this.setBusy(false);
+      if (stamp === this.loadToken) this.setBusy(false);
     }
   }
 
@@ -580,6 +750,8 @@ export class Studio {
   // ---------- state helpers ----------
 
   private resetSelectionState(): void {
+    this.scopedHit = null;
+    this.selectionFeedback = '';
     this.selectionToken += 1;
     this.decision = null;
     this.highlightApplied = false;
@@ -634,10 +806,12 @@ export class Studio {
 
   view(): StudioView {
     const built = this.built;
+    const scope = { archiveMode: this.archiveMode, boards: this.intake?.index.boards ?? [],
+      activeBoardRef: this.board?.boardRef ?? null, instanceId: this.board?.instanceId ?? null };
 
     if (built === null) {
       return {
-        hasSnapshot: false,
+        ...scope, hasSnapshot: false,
         busy: this.busy,
         revisionText: `缺失（${UNKNOWN}：尚未载入快照）`,
         coverageText: '未知（尚未载入快照）',
@@ -648,7 +822,7 @@ export class Studio {
         documents: [],
         deviceGroups: [],
         deviceFilter: this.deviceFilter,
-        selectionText: '尚无选择。点击器件行只会校验，画出高亮需要再点「定位」。',
+        selectionText: this.selectionText(),
         selectedDeviceText: '未选择器件',
         confirmationText: '未知（尚无选择）',
         canLocate: false,
@@ -663,7 +837,7 @@ export class Studio {
     }
 
     return {
-      hasSnapshot: true,
+      ...scope, hasSnapshot: true,
       busy: this.busy,
       revisionText: built.snapshot.snapshotRevision,
       coverageText: coverageText(built.snapshot, built.index),
@@ -677,7 +851,7 @@ export class Studio {
       selectionText: this.selectionText(),
       selectedDeviceText: this.selectedDeviceText(built),
       confirmationText: this.confirmationText(built),
-      canLocate: this.decision !== null && this.decision.status === 'allowed',
+      canLocate: this.archiveMode ? !this.busy && this.scopedHit !== null : this.decision?.status === 'allowed',
       canClear: this.decision !== null,
       pins: this.pinRows(),
       diagnostics: this.diagnosticsRows(built),
@@ -711,7 +885,7 @@ export class Studio {
             ? `${devices === undefined ? UNKNOWN : devices.length} 个器件`
             : `器件数量${UNKNOWN}（文档未解析，不代表 0 个器件）`,
         active: document.documentId === this.activeDocumentId,
-        openable: this.nodes?.openableByUuid.has(document.documentId) ?? false,
+        openable: this.board ? this.board.documents.some(d => d.documentId === document.documentId) : this.nodes?.openableByUuid.has(document.documentId) ?? false,
       });
     }
 
@@ -767,6 +941,7 @@ export class Studio {
 
     for (const document of built.index.documents) {
       if (document.state !== 'parsed') continue;
+      if (this.board && document.documentId !== this.activeDocumentId) continue;
       const devices = built.index.devicesByDocument.get(document.documentId) ?? [];
 
       const matched = devices.filter((device) => {
@@ -781,6 +956,7 @@ export class Studio {
         const designator = statedText(device.designator);
         rows.push({
           deviceId: device.deviceId,
+          ...(this.board ? { selectionKey: scopedRowKey(this.board, this.pageGeneration, device) } : {}),
           // Devices without a stated designator stay listed: hiding them would
           // silently shrink the population the operator is inspecting.
           designatorText: designator === undefined ? `位号${UNKNOWN}（缺失）` : designator,
@@ -815,7 +991,7 @@ export class Studio {
       const device = this.allDeviceById.get(deviceId);
       if (device !== undefined) orphans.push(device);
     }
-    if (orphans.length > 0) {
+    if (!this.board && orphans.length > 0) {
       const matchedOrphans = orphans.filter((device) => {
         if (needle === '') return true;
         const designator = statedText(device.designator);
@@ -894,6 +1070,7 @@ export class Studio {
   }
 
   private selectionText(): string {
+    if (this.archiveMode) return this.selectionFeedback || '尚无选择。点击当前页器件只高亮，不移动视图。';
     const decision = this.decision;
     if (decision === null) return '尚无选择。点击器件行只会校验，画出高亮需要再点「定位」。';
     if (decision.status === 'refused') {

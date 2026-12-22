@@ -406,6 +406,36 @@ body {
   min-width: 0;
 }
 
+/* The desktop shell gives the canvas its own fixed track. Long identifiers,
+   selection feedback and pin tables scroll within their panels instead. */
+@media (min-width: 980px) and (min-height: 620px) {
+  #app { height: 100dvh; min-height: 0; gap: 8px; padding: 10px; }
+  .topbar { align-items: center; padding-bottom: 6px; }
+  .topbar-titles { flex: 1 1 300px; min-width: 220px; }
+  .dropzone { display: flex; align-items: baseline; gap: 12px; padding: 5px 10px; text-align: left; }
+  .dropzone-title { margin: 0; }
+  .summary {
+    flex: 0 0 116px; display: grid; grid-template-columns: auto 1fr 1fr;
+    align-content: start; gap: 4px 12px; padding: 6px 10px; overflow: auto; overflow-wrap: anywhere;
+  }
+  .summary > .summary-line:nth-child(4) { grid-column: 1 / -1; }
+  .summary > .status, .selection-line, .notice-line { grid-column: 1 / -1; }
+  .summary > .status { margin: 0; padding: 3px 8px; min-height: 0; }
+  .layout { flex: 1; grid-template-columns: minmax(170px,.72fr) minmax(360px,2.8fr) minmax(230px,1fr); grid-template-rows: minmax(0,1fr); gap: 8px; align-items: stretch; }
+  .layout > .panel { min-height: 0; overflow: auto; }
+  .layout .right-column { grid-column: auto; display: block; overflow-y: auto; scrollbar-gutter: stable; }
+  .right-column > .panel + .panel { margin-top: 8px; }
+  .panel-viewer .canvas-area { flex: 1; min-height: 0; height: auto; }
+  .right-column .device-groups { max-height: clamp(96px, calc(100dvh - 460px), 380px); }
+}
+
+.board-label { display: grid; gap: 3px; font-size: 12px; color: var(--text-dim); }
+.board-picker { width: 100%; min-width: 0; padding: 6px 8px; border: 1px solid var(--border-strong); border-radius: var(--radius); color: var(--text); background: var(--bg-input); font: inherit; }
+.board-picker:focus-visible { outline: 2px solid var(--info); }
+.selected-label { margin-left: auto; color: var(--text); font-size: 11.5px; }
+.file-label:hover:not(:has(input:disabled)) { border-color: var(--info); }
+.file-label:has(input:disabled) { opacity: .45; cursor: not-allowed; }
+
 /* ---------- document list ---------- */
 
 .doc-list {
@@ -498,14 +528,27 @@ body {
 
 /* ---------- viewer ---------- */
 
-.panel-viewer {
-  min-height: 460px;
+.canvas-area {
+  height: clamp(320px, 58vh, 800px);
+  position: relative;
+  background: #0d1012;
 }
 
+.canvas-prompt {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  margin: 0;
+  color: var(--text-dim);
+}
+
+[hidden] { display: none !important; }
+
 .viewer-host {
-  flex: 1 1 auto;
+  width: 100%;
+  height: 100%;
   min-width: 0;
-  min-height: 440px;
   border-radius: 0 0 var(--radius) var(--radius);
   background: #0d1012;
   overflow: hidden;

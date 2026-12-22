@@ -1,4 +1,5 @@
 /**
+ * Modified by BoardWeave (Apache-2.0): isolate and bound the segment cache.
  * Line-record parsing for EasyEDA Pro documents.
  * File = newline-separated lines, each `{outerJson}||{innerJson}|` (last line no trailing |).
  * A file may contain MANY documents; each starts with a DOCHEAD line.
@@ -143,22 +144,92 @@ export function scanDocHeads(bytes: Uint8Array): DocHead[] {
   return out;
 }
 
-/** Cache: fileKey -> segments (parse a file at most once). */
-const segCache = new Map<string, DocSegment[]>();
+/** The same path may occur in multiple live projects. A view, not its path or
+ * backing buffer, owns one parse. Neither the cache nor its LRU pins the view. */
+interface CachedSegments {
+  owner: WeakRef<Uint8Array>;
+  fileKey: string;
+  snapshot: Uint8Array;
+  segments: DocSegment[];
+}
+const MAX_INPUTS = 8;
+const MAX_SNAPSHOT_BYTES = 32 * 1024 * 1024;
+const segCache = new WeakMap<Uint8Array, CachedSegments>();
+const recent = new Set<WeakRef<Uint8Array>>(); // oldest first
 
-export function getSegments(fileKey: string, bytes: Uint8Array): DocSegment[] {
-  let segs = segCache.get(fileKey);
-  if (!segs) {
-    const { lines, bad } = parseAllRecords(bytesToText(bytes));
-    void bad;
-    segs = splitSegments(lines).segs;
-    segCache.set(fileKey, segs);
-  }
-  return segs;
+function sameBytes(bytes: Uint8Array, snapshot: Uint8Array): boolean {
+  if (bytes.length !== snapshot.length) return false;
+  for (let i = 0; i < bytes.length; i++) if (bytes[i] !== snapshot[i]) return false;
+  return true;
 }
 
-export function clearSegCache(): void {
-  segCache.clear();
+/** The parsed graph contains only plain objects and arrays from the parser.
+ * Freeze iteratively: a consumer must not change future hits via a nested alias. */
+function freezeSegments(segments: DocSegment[]): void {
+  const pending: object[] = [segments];
+  while (pending.length) {
+    const item = pending.pop()!;
+    if (Object.isFrozen(item)) continue;
+    Object.freeze(item);
+    for (const value of Object.values(item)) {
+      if (value !== null && typeof value === 'object') pending.push(value);
+    }
+  }
+}
+
+function makeRoom(size: number): void {
+  // At most eight slots: recount live snapshots instead of relying on GC timing.
+  for (const ref of recent) {
+    const owner = ref.deref();
+    if (owner) size += segCache.get(owner)!.snapshot.length;
+    else recent.delete(ref);
+  }
+  for (const ref of recent) {
+    if (recent.size < MAX_INPUTS && size <= MAX_SNAPSHOT_BYTES) break;
+    const owner = ref.deref()!;
+    size -= segCache.get(owner)!.snapshot.length;
+    clearSegCache(owner);
+  }
+}
+
+/** Treat returned segments as read-only. Never cache concurrently writable
+ * shared memory or an input larger than the entire snapshot budget. */
+export function getSegments(fileKey: string, bytes: Uint8Array): DocSegment[] {
+  const hit = segCache.get(bytes);
+  if (hit && hit.fileKey === fileKey && sameBytes(bytes, hit.snapshot)) {
+    recent.delete(hit.owner);
+    recent.add(hit.owner);
+    return hit.segments;
+  }
+  if (hit) clearSegCache(bytes);
+  const cacheable = bytes.buffer instanceof ArrayBuffer && bytes.length <= MAX_SNAPSHOT_BYTES;
+  // Unlike Buffer.slice(), this copies exactly the visible range, not an alias.
+  const source = cacheable ? new Uint8Array(bytes) : bytes;
+  const { lines } = parseAllRecords(bytesToText(source));
+  const segments = splitSegments(lines).segs;
+  if (cacheable) {
+    freezeSegments(segments);
+    makeRoom(source.length);
+    const owner = new WeakRef(bytes);
+    segCache.set(bytes, { owner, fileKey, snapshot: source, segments });
+    recent.add(owner);
+  }
+  return segments;
+}
+
+/** Release just this input. No argument preserves the legacy explicit reset. */
+export function clearSegCache(bytes?: Uint8Array): void {
+  if (bytes) {
+    const hit = segCache.get(bytes);
+    if (hit) recent.delete(hit.owner);
+    segCache.delete(bytes);
+    return;
+  }
+  for (const ref of recent) {
+    const owner = ref.deref();
+    if (owner) segCache.delete(owner);
+  }
+  recent.clear();
 }
 
 /** Main (page) segment of a file: the last segment with a renderable docType, else last. */
