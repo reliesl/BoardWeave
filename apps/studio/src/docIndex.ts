@@ -12,6 +12,8 @@
  */
 
 import { createViewer } from '@boardweave/viewer';
+import { createReadQueryHost } from './readQueries.ts';
+import type { DomainCoordinator } from '../../../packages/domain-core/src/transactions.ts';
 import type {
   ChromeFlags,
   EextViewer,
@@ -65,6 +67,29 @@ export interface BoardIntakeOptions extends ArchiveLimits {
 }
 
 export { createViewer, guardSelection, indexBoardSnapshot };
+// The host injects its current immutable domain project; archive imports already
+// expose their domain snapshots on ScopedBoard. No second connection store.
+export type { ProjectState, InstanceEndpointRef } from '../../../packages/domain-core/src/model.ts';
+export { validateProject, sourceKey, DomainError } from '../../../packages/domain-core/src/validation.ts';
+export { trace } from '../../../packages/domain-core/src/tracing.ts';
+export { endpointKey } from '../../../packages/domain-core/src/identity.ts';
+export { connectionStatus, connectionStatuses } from '../../../packages/domain-core/src/connections.ts';
+export { createReadQueryHost };
+
+/** DomainCoordinator.read() returns a detached copy. Hold that private copy
+ * only until the active coordinator or its revision changes. Replacing a
+ * coordinator at the same revision (e.g. after reload) invalidates old grants. */
+export function createCoordinatorQueryHost(current: () => Pick<DomainCoordinator, 'read' | 'revision'>, clock = Date.now) {
+  let owner: ReturnType<typeof current> | undefined;
+  let cached: ReturnType<DomainCoordinator['read']> | undefined;
+  return createReadQueryHost(() => {
+    const coordinator = current();
+    if (!cached || coordinator !== owner || coordinator.revision !== cached.revision) {
+      cached = coordinator.read(); owner = coordinator;
+    }
+    return cached;
+  }, clock);
+}
 export type { ConversionDiagnostics, DocumentDiagnostics, DocumentInput };
 export type { SelectionDecision, SelectionRefusal, SnapshotIndex };
 export type {
