@@ -375,7 +375,7 @@ export class StudioUi {
     this.locateButton.disabled = view.busy || !view.canLocate;
     this.clearButton.disabled = view.busy || !view.canClear;
     this.filterInput.disabled = view.busy || !view.hasSnapshot || (view.archiveMode && !activePage);
-    this.locateButton.title = view.archiveMode ? '工程包模式暂不支持定位' : '打开文档并缩放到器件（可能裁掉框外内容）';
+    this.locateButton.title = view.archiveMode ? '只定位当前页已高亮的器件，不切页、不重新选择（可能裁掉框外内容）' : '打开文档并缩放到器件（可能裁掉框外内容）';
     if (this.filterInput.value !== view.deviceFilter && document.activeElement !== this.filterInput) {
       this.filterInput.value = view.deviceFilter;
     }
