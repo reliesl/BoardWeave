@@ -65,6 +65,11 @@ export interface BoardIntakeOptions extends ArchiveLimits {
 }
 
 export { createViewer, guardSelection, indexBoardSnapshot };
+// The host injects its current immutable domain project; archive imports already
+// expose their domain snapshots on ScopedBoard. No second connection store.
+export type { ProjectState, InstanceEndpointRef, SourceComponent } from '../../../packages/domain-core/src/model.ts';
+export { validateProject, sourceKey } from '../../../packages/domain-core/src/validation.ts';
+export { createReadQueryHost } from './readQueries.ts';
 export type { ConversionDiagnostics, DocumentDiagnostics, DocumentInput };
 export type { SelectionDecision, SelectionRefusal, SnapshotIndex };
 export type {
