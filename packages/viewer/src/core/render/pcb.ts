@@ -1,3 +1,4 @@
+// Modified by BoardWeave (Apache-2.0): source-bound copper anchors for relation views.
 /** PCB / PANEL renderer: layer-driven colors, pads/tracks/text/pours. */
 import { Group, Line, Rect, Path, Text, Ellipse, Image as LeaferImage } from 'leafer-ui';
 import type { OpenedDoc, Rec, DocSegment } from '../types';
@@ -5,6 +6,16 @@ import type { RenderApi, RenderObject } from './layers';
 import { X, Y, P, ang, strokeOf, widthOf, xfOf, objBBox, bboxFromPts, multiPathToSvg, scalePourItems, arcPts, collectPathPts, rotateBoxPoly, textFramePoly, type BBox, type Xf } from './geom';
 import { glyphKey, glyphPathD, fontGlyphMap, GLYPH_UNIT, type FontGlyph } from './font';
 import { resolveLibGraphics } from '../model';
+
+function relationPad(r: Rec, xf: Xf, map: (p: [number, number]) => [number, number], ownerId?: string): RenderObject['relationPad'] {
+  const d = r.data, dp = d.defaultPad;
+  if (typeof r.idVal !== 'string' || !r.id || !Number.isFinite(d.centerX) || !Number.isFinite(d.centerY) || !dp) return undefined;
+  const center = map(P(d.centerX,d.centerY,xf));
+  if (!center.every(Number.isFinite)) return undefined;
+  // Only explicitly sized simple pads supply a conservative pick disk.
+  const radius = !dp.path?.length && ['RECT','SQUARE','ELLIPSE','OVAL','ROUND','CIRCLE'].includes(String(dp.padType).toUpperCase()) && Number.isFinite(dp.width) && Number.isFinite(dp.height) ? Math.max(0,Math.min(dp.width,dp.height)/2) : 0;
+  return { ownerId, padId:r.id, center, radius };
+}
 
 /** standard EasyEDA layer ids (numeric layerId used by primitives) */
 export const LAYER = {
@@ -894,7 +905,7 @@ export function renderPcb(opened: OpenedDoc, api: RenderApi): void {
     // `pathPts` 线类图元的实际路径,选中框沿路径贴合(#select-box-path)
     // `selPoly` 旋转非零图元的旋转外框四角,选中框闭合贴合(#select-box-rot)
     // `pickLayers` 通孔类对象贯穿的铜层集合,激活层过滤按集合包含(#via-pick-any-layer)
-    api.addObject({ id: obj.id, rec: obj, node, label, kind, bbox: bbox ?? objBBox(obj, xf) ?? undefined, layerKey: lid, pathPts, selPoly, pickLayers });
+    api.addObject({ id: obj.id, rec: obj, node, label, kind, bbox: bbox ?? objBBox(obj, xf) ?? undefined, layerKey: lid, pathPts, selPoly, pickLayers, relationPad: kind === 'pad' ? relationPad(obj, xf, p => p) : undefined });
   };
 
   // ---- origin axes at the business origin (CANVAS originX/originY) (#11) ----
@@ -1074,6 +1085,7 @@ export function renderPcb(opened: OpenedDoc, api: RenderApi): void {
               // 不再被激活层独占过滤永久排除(#via-pick-any-layer)
               layerKey: String(thPad ? LAYER.MULTI : (d.layerId ?? LAYER.TOP)),
               pickLayers: thPad ? allCopperPick : undefined,
+              relationPad: relationPad(r, fxf, mapWorld, compId),
               selPoly: rot2 ? world : undefined,
             });
           }

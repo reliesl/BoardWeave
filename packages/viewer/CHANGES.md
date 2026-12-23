@@ -112,6 +112,11 @@ These are reader tests, not a browser or selection lifecycle test.
 - `test/scoped-selection.test.ts`: synthetic scene checks cover the corners,
   label, zoom and clear behavior, and preservation of the ordinary outline.
 
+## 8. Local multi-board projection
+
+- `src/embed.ts` exports an additive read-only relation surface. `src/relationProjection.ts` mounts scoped PCB drawings under a single camera, preserving per-instance identity, visible object candidates and copper anchors. Releasing a handle invalidates it.
+- `src/core/render/layers.ts` and `src/core/render/pcb.ts` attach optional pad evidence at render time. Standalone drawing and click behavior remain unchanged. `test/relationProjection.test.ts` uses original fixtures for this interface.
+
 No other upstream source files were modified. Outside `src/`, `package.json`
 was adapted for vendoring (renamed, marked private, scripts dropped, runtime
 dependencies moved to `peerDependencies`); `index.html`, `tsconfig.json` and

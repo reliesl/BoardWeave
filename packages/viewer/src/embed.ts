@@ -130,3 +130,5 @@ export function createViewer(host: HTMLElement, opts: CreateViewerOptions = {}):
 
 export type { ProjectModel, TreeNode, RenderObject, Theme, ChromeFlags, Lang, ExportImageOptions, ExportImageResult };
 export type { AnnotationApi, Annotation, AnnotationSnapshot } from './ui/annotations';
+
+export { createRelationSurface, type BoardProjection, type RelationSurface, type RelationHit } from './relationProjection';
