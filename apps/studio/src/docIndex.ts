@@ -67,6 +67,9 @@ export interface BoardIntakeOptions extends ArchiveLimits {
 }
 
 export { createViewer, guardSelection, indexBoardSnapshot };
+export { createRelationSurface } from '@boardweave/viewer';
+export type { BoardProjection, RelationSurface } from '@boardweave/viewer';
+export { DomainCoordinator } from '../../../packages/domain-core/src/transactions.ts';
 // The host injects its current immutable domain project; archive imports already
 // expose their domain snapshots on ScopedBoard. No second connection store.
 export type { ProjectState, InstanceEndpointRef } from '../../../packages/domain-core/src/model.ts';

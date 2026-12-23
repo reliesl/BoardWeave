@@ -115,7 +115,8 @@ export interface NoteRow {
 
 export interface StudioView {
   readonly archiveMode: boolean;
-  readonly boards: readonly { boardRef: string; title: string }[];
+  readonly sourceKey: string | null;
+  readonly boards: BoardIntake['index']['boards'];
   readonly activeBoardRef: string | null;
   readonly instanceId: string | null;
   readonly hasSnapshot: boolean;
@@ -306,6 +307,18 @@ export class Studio {
     } finally { if (token === this.loadToken) this.setBusy(false); }
   }
 
+  relationBoard(sourceKey: string, boardRef: string, documentId: string, instanceId: string): ScopedBoard {
+    const intake = this.intake;
+    if (!intake || sourceKey !== intake.session.generation) throw new Error('工程已重载，请重新选择。');
+    const doc = intake.index.boards.find(b => b.boardRef === boardRef)?.documents.find(d => d.id === documentId);
+    if (!doc || doc.kind !== 'PCB' || !doc.available) throw new Error('所选板没有这份可用的 PCB。');
+    const result = intake.build([{ boardRef, instanceId }]);
+    if (!result.ok) throw new Error(result.reason);
+    const board = result.boards[0];
+    if (!board || board.instanceId !== instanceId || board.boardRef !== boardRef || !board.documents.some(d => d.documentId === documentId)) throw new Error('来源不匹配。');
+    return board;
+  }
+
   chooseBoard(boardRef: string): void {
     const intake = this.intake;
     if (!intake) return;
@@ -348,31 +361,35 @@ export class Studio {
   }
 
   async openFromPicker(files: FileList): Promise<void> {
+    const hadSnapshot = this.built !== null, stamp = this.startSource(false);
+    this.setBusy(true, '正在读取文件夹…');
     try {
       const entries = pathFilesFromInput(files);
       if (entries.length === 0) {
         this.setStatus('warn', '所选文件夹中没有读到任何文件。');
         return;
       }
-      await this.loadEntries(entries);
+      await this.loadEntries(entries, stamp, hadSnapshot);
     } catch (error) {
-      this.setStatus('error', `读取文件夹失败：${errorMessage(error)}`);
-    }
+      if (stamp === this.loadToken) this.setStatus('error', `读取文件夹失败：${errorMessage(error)}`);
+    } finally { if (stamp === this.loadToken) this.setBusy(false); }
   }
 
   async openFromDrop(items: DataTransferItemList): Promise<void> {
+    const hadSnapshot = this.built !== null, stamp = this.startSource(false);
     try {
       this.setBusy(true, '正在读取文件夹…');
       const entries = await pathFilesFromDrop(items);
+      if (stamp !== this.loadToken) return;
       if (entries.length === 0) {
         this.setStatus('warn', '拖入的内容中没有读到任何文件。');
         return;
       }
-      await this.loadEntries(entries);
+      await this.loadEntries(entries, stamp, hadSnapshot);
     } catch (error) {
-      this.setStatus('error', `读取拖入内容失败：${errorMessage(error)}`);
+      if (stamp === this.loadToken) this.setStatus('error', `读取拖入内容失败：${errorMessage(error)}`);
     } finally {
-      this.setBusy(false);
+      if (stamp === this.loadToken) this.setBusy(false);
     }
   }
 
@@ -663,9 +680,7 @@ export class Studio {
 
   // ---------- loading ----------
 
-  private async loadEntries(entries: readonly PathFile[]): Promise<void> {
-    const hadSnapshot = this.built !== null;
-    const stamp = this.startSource(false);
+  private async loadEntries(entries: readonly PathFile[], stamp: number, hadSnapshot: boolean): Promise<void> {
     this.setBusy(true, '正在读取文件…');
     try {
       const files = await readFilesIntoMap(entries);
@@ -806,7 +821,7 @@ export class Studio {
 
   view(): StudioView {
     const built = this.built;
-    const scope = { archiveMode: this.archiveMode, boards: this.intake?.index.boards ?? [],
+    const scope = { archiveMode: this.archiveMode, sourceKey: this.intake?.session.generation ?? null, boards: this.intake?.index.boards ?? [],
       activeBoardRef: this.board?.boardRef ?? null, instanceId: this.board?.instanceId ?? null };
 
     if (built === null) {
