@@ -1,4 +1,5 @@
 /**
+ * Modified by BoardWeave (Apache-2.0): optional source-bound copper evidence.
  * Render orchestrator: builds a Leafer Group tree for an opened doc,
  * collecting a flat object list (for the object tree / properties panel)
  * and layer groups (for the layer panel toggles).
@@ -44,6 +45,8 @@ export interface RenderObject {
    *  激活层过滤时只要激活层属于该集合即放行(物理上贯穿全部铜层的对象,
    *  激活任一铜层都应能点中);缺省 = 只按 layerKey 单层判定 */
   pickLayers?: string[];
+  /** Copper centre in board drawing coordinates, not the drill or pick-box centre. */
+  relationPad?: { ownerId?: string; padId: string; center: [number, number]; radius: number };
 }
 
 export interface RenderLayer {
