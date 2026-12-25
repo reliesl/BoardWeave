@@ -121,6 +121,10 @@ These are reader tests, not a browser or selection lifecycle test.
 
 - `src/relationProjection.ts` adds per-pad candidates and a single pad marker. They share the copper centre, visibility and source checks used by the instance's anchors. Coincident distinct pads are returned separately; duplicate bindings and unowned hits cannot choose a pin. Component picking remains available. Tests are in `test/relationProjection.test.ts`.
 
+## 10. Scoped trace paint and reversible display filters
+
+The relation projection can recolor existing pad, track, via and filled-copper ink without selecting objects, adding routes, or moving the camera. A network needs an exact document/instance/revision match and an authoritative placed pad binding. Unproven spans, missing fills and unmapped graphics are reported separately. The view remembers original paint, opacity and layer visibility across filter changes and restores them on exit. The renderer exposes placed component artwork wrappers for this view. Placed pad labels and ratsnest lookups now use the full PAD_NET binding (including pad ID), so two same-number pads cannot inherit each other's net ink. During trace the ordinary inferred ratsnest is suppressed. Scene tests cover hidden layers, duplicate pin numbers, isolation and restoration.
+
 No other upstream source files were modified. Outside `src/`, `package.json`
 was adapted for vendoring (renamed, marked private, scripts dropped, runtime
 dependencies moved to `peerDependencies`); `index.html`, `tsconfig.json` and

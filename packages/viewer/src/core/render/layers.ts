@@ -45,6 +45,8 @@ export interface RenderObject {
    *  激活层过滤时只要激活层属于该集合即放行(物理上贯穿全部铜层的对象,
    *  激活任一铜层都应能点中);缺省 = 只按 layerKey 单层判定 */
   pickLayers?: string[];
+  /** Placed component artwork is mounted in per-layer wrappers; node alone is off-tree. */
+  componentWrappers?: Group[];
   /** Copper centre in board drawing coordinates, not the drill or pick-box centre. */
   relationPad?: { ownerId?: string; padId: string; center: [number, number]; radius: number };
 }
