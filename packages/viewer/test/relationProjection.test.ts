@@ -28,3 +28,23 @@ test('hidden or ambiguous sources do not grant a pick',()=>{
 test('coincident copper with different owners returns all candidates',()=>{
   const extra=record('COMPONENT','other',{x:105,y:69,angle:90,layerId:2})+record('ATTR','f2',{parentId:'other',key:'Footprint',value:'package'})+record('ATTR','d2',{parentId:'other',key:'Designator',value:'K2'})+coords.map((_,i)=>record('PAD_NET',['PAD_NET','other',String(i),'pad'+i],{})).join('');const s=createRelationSurface(host),p=s.mount(fixture(extra)),a=p.anchor('comp','pad0');assert(a);assert.deepEqual(p.candidates(a.x,a.y).map(h=>h.objectId).sort(),['comp','other']);s.destroy();
 });
+
+// Equal display numbers do not collapse two independent source records.
+type PadSpec = {id:string;x:number;y:number;bound?:boolean};
+function pinGeometry(pads:PadSpec[],extra=''){
+  const src=fixture(), ids=[...new Set(pads.filter(p=>p.bound!==false).map(p=>p.id))];
+  const text=record('DOCHEAD','',{docType:'PCB',uuid:'board',editVersion:'4.1.126'})+record('CANVAS','c',{originX:0,originY:0})+record('COMPONENT','part',{x:40,y:30,layerId:1,angle:0})+record('ATTR','fp',{parentId:'part',key:'Footprint',value:'pkg'})+record('ATTR','tag',{parentId:'part',key:'Designator',value:'J3'})+ids.map(id=>record('PAD_NET',['PAD_NET','part','7',id],{padNet:'SIG'})).join('')+extra+record('DOCHEAD','',{docType:'FOOTPRINT',uuid:'pkg'})+pads.map(p=>record('PAD',p.id,{centerX:p.x,centerY:p.y,layerId:1,num:'7',defaultPad:{padType:'ELLIPSE',width:4,height:4}})).join('');return {...src,files:new Map([['test.epcb2',new TextEncoder().encode(text)]])};
+}
+const west={id:'west',x:7,y:3},east={id:'east',x:23,y:-11};const choice=(padId:string)=>({objectId:'part',designator:'J3',padId});
+test('duplicate display numbers use distinct source pads across flips and handle replacement',()=>{
+ const s=createRelationSurface(host),src=pinGeometry([west,east]);try{const p=s.mount(src),copy=s.mount({...src,instanceId:'copy'});copy.setPose({x:13,y:-2,scale:1.5,flipped:true});const a=p.anchor('part','west'),b=p.anchor('part','east');assert(a&&b);assert.notDeepEqual(a,b);
+ const points: [string,{x:number;y:number}][]=[['west',a],['east',b]];
+ for(const handle of [p,copy])for(const [id,pt] of points){assert.deepEqual(handle.anchor('part',id),pt);assert.deepEqual(handle.padCandidates(pt.x,pt.y),[choice(id)]);assert(handle.highlightPad('part',id));}
+ assert.equal(p.highlightPad('part','7'),false);const fresh=s.mount({...src,generation:'replacement'});assert.deepEqual(p.padCandidates(a.x,a.y),[]);assert.equal(p.highlightPad('part','west'),false);assert.deepEqual(fresh.padCandidates(a.x,a.y),[choice('west')]);copy.release();assert.equal(copy.highlightPad('part','east'),false);
+ }finally{s.destroy();}});
+test('coincident pads on one owner produce distinct pin choices and one component',()=>{
+ const s=createRelationSurface(host);try{const p=s.mount(pinGeometry([west,{...west,id:'east'}])),a=p.anchor('part','west');assert(a);assert.deepEqual([...p.padCandidates(a.x,a.y)].sort((u,v)=>u.padId.localeCompare(v.padId)),[choice('east'),choice('west')]);assert.deepEqual(p.candidates(a.x,a.y),[{objectId:'part',designator:'J3'}]);}finally{s.destroy();}});
+test('unbound copper cannot silently select another pin at its position',()=>{
+ const s=createRelationSurface(host);try{const p=s.mount(pinGeometry([west,east,{...west,id:'mechanical',bound:false}]));assert.deepEqual(p.padCandidates((40+7)*unit,-(30+3)*unit),[]);assert.equal(p.anchor('part','mechanical'),null);assert(!p.highlightPad('part','mechanical'));const b=p.anchor('part','east');assert(b);assert.deepEqual(p.padCandidates(b.x,b.y),[choice('east')]);}finally{s.destroy();}});
+test('duplicate binding, nonunique geometry and hidden layers refuse pin selection',()=>{
+ const s=createRelationSurface(host);try{const a=s.mount(pinGeometry([west,east])).anchor('part','west');assert(a);for(const src of [pinGeometry([west,east],record('PAD_NET',['PAD_NET','part','7','west'],{})),pinGeometry([west,east,{...west,x:19}]),pinGeometry([west,east],record('LAYER',['LAYER',1],{show:false}))]){const p=s.mount(src);assert.deepEqual(p.padCandidates(a.x,a.y),[]);assert.equal(p.anchor('part','west'),null);assert(!p.highlightPad('part','west'));}}finally{s.destroy();}});

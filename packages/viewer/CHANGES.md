@@ -117,6 +117,10 @@ These are reader tests, not a browser or selection lifecycle test.
 - `src/embed.ts` exports an additive read-only relation surface. `src/relationProjection.ts` mounts scoped PCB drawings under a single camera, preserving per-instance identity, visible object candidates and copper anchors. Releasing a handle invalidates it.
 - `src/core/render/layers.ts` and `src/core/render/pcb.ts` attach optional pad evidence at render time. Standalone drawing and click behavior remain unchanged. `test/relationProjection.test.ts` uses original fixtures for this interface.
 
+## 9. Exact pad selection on a relation projection
+
+- `src/relationProjection.ts` adds per-pad candidates and a single pad marker. They share the copper centre, visibility and source checks used by the instance's anchors. Coincident distinct pads are returned separately; duplicate bindings and unowned hits cannot choose a pin. Component picking remains available. Tests are in `test/relationProjection.test.ts`.
+
 No other upstream source files were modified. Outside `src/`, `package.json`
 was adapted for vendoring (renamed, marked private, scripts dropped, runtime
 dependencies moved to `peerDependencies`); `index.html`, `tsconfig.json` and

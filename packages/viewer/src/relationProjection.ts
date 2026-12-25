@@ -1,12 +1,13 @@
 // SPDX-License-Identifier: Apache-2.0
 // Read-only, scoped PCB graphics. The surface owns a single scene, not one viewer per board.
-import { Group, Leafer, Rect } from 'leafer-ui';
+import { Ellipse, Group, Leafer, Rect } from 'leafer-ui';
 import { openDoc } from './core/model';
 import { loadFromMap } from './core/parse/container';
 import { getSegments, parseAllRecords } from './core/parse/records';
 import { pcbStackKey, renderDoc, type RenderObject } from './core/render/layers';
 import type { OpenedDoc } from './core/types';
 export interface RelationHit { readonly objectId: string; readonly designator: string }
+export interface RelationPadHit extends RelationHit { readonly padId: string }
 type Point = { x:number; y:number };
 type Camera = Point & { scale:number };
 type Pose = Camera & { flipped:boolean };
@@ -17,6 +18,9 @@ export interface BoardProjection extends Identity {
   readonly mmPerUnit:number|null;
   setPose(pose:Pose):void;
   candidates(localXmm:number,localYmm:number):readonly RelationHit[];
+  /** All independently identified pads at the point; never deduplicate by display number. */
+  padCandidates(localXmm:number,localYmm:number):readonly RelationPadHit[];
+  highlightPad(objectId:string,padId:string):boolean;
   anchor(objectId:string,padId:string):Point|null;
   highlight(objectId:string|null):boolean;
   release():void;
@@ -59,15 +63,41 @@ function project(world:Group,opened:OpenedDoc,identity:Identity,onRelease:()=>vo
     const valid=!!id&&!!entry&&one(entry)===String(o.rec.data.num)&&bodies.has(id);evidence.push({o,owner:valid?id:undefined});if(valid)append(pads,pair(id!,p.padId),o);}
   const b={...opened.bbox};for(const o of objects){const v=o.bbox;if(!v||!Object.values(v).every(Number.isFinite)||byLayer.get(o.layerKey??'')?.show===false)continue;b.minX=Math.min(b.minX,v.minX);b.maxX=Math.max(b.maxX,v.maxX);b.minY=Math.min(b.minY,v.minY);b.maxY=Math.max(b.maxY,v.maxY);}
   if(!Object.values(b).every(Number.isFinite)||b.maxX<=b.minX||b.maxY<=b.minY){root.destroy();throw Error('板图边界无效');}
-  const bounds=Object.freeze({minX:b.minX*unit,minY:b.minY*unit,maxX:b.maxX*unit,maxY:b.maxY*unit});const cx=(bounds.minX+bounds.maxX)/2,cy=(bounds.minY+bounds.maxY)/2;let flipped=false,live=true,mark:Rect|undefined;
+  const bounds=Object.freeze({minX:b.minX*unit,minY:b.minY*unit,maxX:b.maxX*unit,maxY:b.maxY*unit});const cx=(bounds.minX+bounds.maxX)/2,cy=(bounds.minY+bounds.maxY)/2;let flipped=false,live=true,mark:Rect|Ellipse|undefined;
+  function clearMark(){ if(mark){mark.remove();mark.destroy();mark=undefined;} }
+  function boundPad(id:string,pad:string){
+    if(!live||!hit(id))return null;
+    const o=one(pads.get(pair(id,pad)));
+    return o&&visible(o)&&o.relationPad!.radius>0?o.relationPad!:null;
+  }
+  function padCandidates(x:number,y:number):RelationPadHit[]{
+    if(!live||![x,y].every(Number.isFinite))return [];
+    const hits:RelationPadHit[]=[];
+    for(const {o,owner} of evidence){const p=o.relationPad!;
+      if(!visible(o)||!(p.radius>0)||Math.hypot(x/unit-p.center[0],y/unit-p.center[1])>p.radius)continue;
+      const h=owner&&hit(owner);
+      if(!h||boundPad(h.objectId,p.padId)!==p)return []; // mixed or non-unique provenance
+      hits.push({...h,padId:p.padId});
+    }
+    return hits;
+  }
   const projection:BoardProjection={...identity,bounds,mmPerUnit:unit,
     setPose(p){check(live&&cameraOK(p)&&typeof p.flipped==='boolean','板投影失效或变换无效');const sx=p.flipped?-p.scale:p.scale;
       if(p.flipped!==flipped){flipped=p.flipped;const key=(l:typeof layers[number])=>flipped?inverseStack(pcbStackKey(l)):pcbStackKey(l);for(const l of [...layers].sort((a,b)=>key(a)-key(b)))root.add(l.group);if(mark)root.add(mark);}
       root.x=p.x-sx*cx;root.y=p.y-p.scale*cy;root.scaleX=sx*unit;root.scaleY=p.scale*unit;},
-    candidates(x,y){if(!live||![x,y].every(Number.isFinite))return [];const hits=new Map<string,RelationHit>();for(const {o,owner} of evidence){const p=o.relationPad!;if(!(p.radius>0)||Math.hypot(x/unit-p.center[0],y/unit-p.center[1])>p.radius||!visible(o))continue;const h=owner&&hit(owner);if(!h||one(pads.get(pair(owner!,p.padId)))!==o)return [];hits.set(h.objectId,h);}return [...hits.values()];},
-    anchor(id,pad){if(!live||!hit(id))return null;const o=one(pads.get(pair(id,pad)));if(!o||!visible(o)||!(o.relationPad!.radius>0))return null;const [x,y]=o.relationPad!.center;return {x:x*unit,y:y*unit};},
-    highlight(id){if(!live)return false;if(mark){mark.remove();mark.destroy();mark=undefined;}if(id===null)return true;const box=one(bodies.get(id))?.bbox;if(!box||!hit(id)||!evidence.some(e=>e.owner===id&&visible(e.o)))return false;mark=new Rect({x:box.minX,y:box.minY,width:box.maxX-box.minX,height:box.maxY-box.minY,stroke:'#44f5ed',strokeWidth:5,hittable:false});root.add(mark);return true;},
-    release(){if(!live)return;live=false;root.remove();root.destroy();bodies.clear();pads.clear();owners.clear();refs.clear();names.clear();nameOwners.clear();byLayer.clear();evidence.length=objects.length=layers.length=0;drawing.nodeIndex.clear();drawing.constantTexts.length=drawing.constantStrokes.length=0;onRelease();}};
+    padCandidates,
+    candidates(x,y){const hits=new Map<string,RelationHit>();for(const {objectId,designator} of padCandidates(x,y))hits.set(objectId,{objectId,designator});return [...hits.values()];},
+    anchor(id,pad){const p=boundPad(id,pad);return p?{x:p.center[0]*unit,y:p.center[1]*unit}:null;},
+    highlightPad(id,pad){
+      clearMark();const p=boundPad(id,pad);if(!p)return false;
+      // Trace the conservative source-bound disk, not the component frame or drill offset.
+      const [x,y]=p.center, r=p.radius;
+      mark=new Ellipse({name:'relation-selected-pad',x:x-r,y:y-r,width:2*r,height:2*r,
+        stroke:'#44f5ed',strokeWidth:Math.max(.5,r*.22),fill:'rgba(68,245,237,0.25)',hittable:false});
+      root.add(mark);return true;
+    },
+    highlight(id){if(!live)return false;clearMark();if(id===null)return true;const box=one(bodies.get(id))?.bbox;if(!box||!hit(id)||!evidence.some(e=>e.owner===id&&visible(e.o)))return false;mark=new Rect({x:box.minX,y:box.minY,width:box.maxX-box.minX,height:box.maxY-box.minY,stroke:'#44f5ed',strokeWidth:5,hittable:false});root.add(mark);return true;},
+    release(){if(!live)return;clearMark();live=false;root.remove();root.destroy();bodies.clear();pads.clear();owners.clear();refs.clear();names.clear();nameOwners.clear();byLayer.clear();evidence.length=objects.length=layers.length=0;drawing.nodeIndex.clear();drawing.constantTexts.length=drawing.constantStrokes.length=0;onRelease();}};
   projection.setPose({x:0,y:0,scale:1,flipped:false});world.add(root);return Object.freeze(projection);
 }
 export function createRelationSurface(host:HTMLElement):RelationSurface{
