@@ -186,3 +186,13 @@ test('coordinator adapter invalidates on revision change and equal-revision coor
   const fresh = host.issue(policy); owner.revision++; owner.read = ()=>({...project(),revision:owner.revision});
   assert.deepEqual(host.readQuery(fresh,wire),{ok:false,reason:'stale-project'});
 });
+
+
+test('two-point read uses the scoped topology and field budget, without exposing name-bearing graph IDs',()=>{
+  const p=connected('planning'),reader=setup(p,graphRule),query=(mode:string,i='beta',fields:string[]=[])=>ask('signal-tracing',{ref:endpoint('alpha','3'),snapshot:'s1',target:endpoint(i,'3'),targetSnapshot:'s1',mode,operation:'two-point',limit:8},fields);
+  const plan=reader.read(query('planning'));assert(plan.ok&&plan.tool==='signal-tracing'&&'paths' in plan.value);assert.equal(plan.value.paths?.length,1);assert.equal(plan.value.state,'reachable');assert(!JSON.stringify(plan).includes('PRIVATE-'));assert(!JSON.stringify(plan).includes('bridge'));
+  const device=reader.read(query('device'));assert(device.ok&&device.tool==='signal-tracing'&&'paths' in device.value);assert.equal(device.value.paths?.length,0);
+  const restricted=setup(p,{...graphRule,instances:['alpha']});assert.deepEqual(restricted.read(query('planning')), {ok:false,reason:'invalid-reference'});assert.deepEqual(restricted.read(query('planning','nonexistent')), {ok:false,reason:'invalid-reference'});
+  const network=reader.read(ask('signal-tracing',{ref:endpoint('alpha','1'),snapshot:'s1',limit:6,operation:'all'}));assert(network.ok&&network.tool==='signal-tracing'&&'groups' in network.value);assert(!JSON.stringify(network).includes('PRIVATE-NET'));
+  assert.deepEqual(reader.read(ask('signal-tracing',{ref:endpoint('alpha','1'),snapshot:'s1',limit:6,target:endpoint('beta','1')})),{ok:false,reason:'schema'});
+});
