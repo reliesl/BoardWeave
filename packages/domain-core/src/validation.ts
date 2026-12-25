@@ -43,9 +43,23 @@ const snapshot = object({
 });
 const design = object({ designId: id, displayName: text, currentSnapshot: snapshot, historySnapshots: array(snapshot) });
 const instance = object({ instanceId: id, designId: id, displayName: text });
-const evidence = object({ evidenceId: id, kind: choice('planning', 'documented', 'physical'), applicableDeviceId: id, endpoints: pair(endpointRevision), source: id, recordedAt: id });
+const evidence = optionalObject({ evidenceId: id, kind: choice('planning', 'documented', 'physical'), applicableDeviceId: id, endpoints: pair(endpointRevision), source: id, recordedAt: id },{attestation:object({observer:id,citation:id,locator:id,observedAt:id})});
+export function validateEvidence(v:unknown):void {evidence(v,'evidence');}
 const confirmation = object({ by: id, at: id, endpoints: pair(endpointRevision), evidenceIds: array(id) });
-const connection = object({ connectionId: id, state: choice('draft', 'candidate', 'confirmed', 'pending'), endpoints: pair(nullable(endpoint)), evidence: array(evidence), confirmation: nullable(confirmation) });
+// Optional fields still pass the same strict plain-data/descriptor checks as required ones.
+function optionalObject(required:Record<string,Check>, optional:Record<string,Check>):Check {
+  return (v,p)=>{
+    requireDomain(v!==null && typeof v==='object','INVALID_INPUT',p);
+    const fields={...required};
+    for(const [name,check] of Object.entries(optional)) if(Object.hasOwn(v,name))fields[name]=check;
+    object(fields)(v,p);
+  };
+}
+const side=choice('auto','left','right','top','bottom');
+const planning=optionalObject({rule:id},{draftOrigin:object({at:id,revision:id,objectId:id,pinRevision:id,generation:id}),bundle:id,branch:array(id),splice:object({id,source:id}),
+  route:optionalObject({unit:choice('relation-mm')},{sourceSide:side,targetSide:side,bends:array(optionalObject({x:finite,y:finite},{locked:(v,p)=>requireDomain(typeof v==='boolean','INVALID_INPUT',p)}))})});
+export function validatePlanning(value:unknown):void { planning(value,'planning'); }
+const connection = optionalObject({ connectionId: id, state: choice('draft', 'candidate', 'confirmed', 'pending'), endpoints: pair(nullable(endpoint)), evidence: array(evidence), confirmation: nullable(confirmation) }, {planning,confirmationHistory:array(confirmation)});
 const target: Check = (v, p) => {
   requireDomain(v !== null && typeof v === 'object', 'INVALID_INPUT', p);
   const kind = dataValue(v, 'kind', `${p}.kind`);
@@ -62,13 +76,13 @@ const placement: Check = (v, p) => {
   if (dataValue(v, 'state', `${p}.state`) === 'unplaced') object({ state: choice('unplaced') })(v, p);
   else object({ state: choice('placed'), transform: object({ position: vector, rotationDeg: vector }) })(v, p);
 };
-const project = object({ projectId: id, deviceId: id, revision,
+const project = optionalObject({ projectId: id, deviceId: id, revision,
   designs: array(design), instances: array(instance), connections: array(connection),
   notes: array(object({ recordId: id, text, seenAtRevision: revision, targets: array(object({ target, status: choice('resolved', 'orphaned') })) })),
   resources: array(object({ resourceId: id, kind: choice('step-model', 'image', 'document', 'mesh-cache', 'other'), sourceHash: id, displayName: text })),
   layouts: array(object({ layoutId: id, positions: array(object({ instanceId: id, point: object({ x: finite, y: finite }) })) })),
   schemes: array(object({ schemeId: id, displayName: text, placements: array(object({ instanceId: id, placement })) })),
-});
+},{deviceContext:object({deviceId:id,namedBy:id,namedAt:id})});
 export function sourceKey(ref: { projectId: string; documentId: string; componentId: string; pinId: string }): string {
   return JSON.stringify([ref.projectId, ref.documentId, ref.componentId, ref.pinId]);
 }
@@ -114,6 +128,8 @@ export function validateProject(value: unknown): asserts value is ProjectState {
   for (const i of p.instances) requireDomain(p.designs.some(d => d.designId === i.designId), 'MISSING_REFERENCE', 'Instance design');
   for (const c of p.connections) {
     unique(c.evidence, e => e.evidenceId);
+    for(const e of c.evidence)if(e.attestation)requireDomain(e.kind!=='planning'&&p.deviceContext?.deviceId===e.applicableDeviceId,'INAPPLICABLE_EVIDENCE','Independent evidence requires its exact equipment context');
+    for(const prior of c.confirmationHistory??[])for(const id of prior.evidenceIds)requireDomain(c.evidence.some(e=>e.evidenceId===id),'MISSING_REFERENCE','Historical evidence');
     if (c.state !== 'pending') for (const e of c.endpoints) if (e) requireDomain(instances.has(e.instanceId), 'MISSING_REFERENCE', 'Connection instance');
     if (c.state === 'confirmed') requireDomain(c.confirmation !== null && c.endpoints.every(e => e !== null), 'MISSING_REFERENCE', 'Confirmed connection');
     // Draft and candidate are pre-confirmation states: carrying a confirmation there would be an unrecorded claim.
