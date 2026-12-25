@@ -10,6 +10,7 @@
  * 未知 / 缺失 / 空 rather than shown as a blank cell or a dash.
  */
 
+import { WorkspaceBench } from './workbench.ts';
 import { RelationCanvas } from './relationCanvas.ts';
 import { errorMessage, HIGHLIGHT_RULE_TEXT } from './studio.ts';
 import type { Studio, StudioView, StudioStatus } from './studio.ts';
@@ -20,7 +21,7 @@ const C4_BANNER_TEXT =
 
 /** Purpose the page states about itself; it is a read-only local viewer. */
 const PURPOSE_TEXT =
-  '只读查看工程包或文档文件夹。文件仅在本页内存中读取，不会上传或写回。';
+  '在本地查看板图、规划接线与核查路径。规划仅在本次会话保存，不写回源文件。';
 
 function el<K extends keyof HTMLElementTagNameMap>(
   tag: K,
@@ -668,6 +669,7 @@ export { C4_BANNER_TEXT, PURPOSE_TEXT, errorMessage };
 
 /** Controls stay mounted while either the camera or a board moves. */
 class RelationPanel {
+  private readonly bench:WorkspaceBench;
   private readonly panel=el('section','relation-panel panel');
   private readonly host=el('div','relation-canvas-host');
   private readonly board=el('select','board-picker');
@@ -709,13 +711,13 @@ class RelationPanel {
     const a=group('活动实例');picker(a,'活动板实例',this.active);act(a,'复制活动实例','instance',c=>{const id=c.view().activeId,r=id&&this.receipts.get(id);if(r)this.add(r.boardRef,r.doc);});act(a,'移除活动实例','instance',c=>{const id=c.view().activeId;c.removeActive();if(id)this.receipts.delete(id);});
     act(a,'放大实例','instance',c=>c.zoomActive(2));act(a,'缩小实例','instance',c=>c.zoomActive(.5));act(a,'恢复 ×1','instance',c=>c.resetActiveScale());act(a,'翻面','instance',c=>c.flipActive());
     const m=group('摆放位置');for(const [t,x,y] of [['左移 1 mm',-1,0],['右移 1 mm',1,0],['上移 1 mm',0,-1],['下移 1 mm',0,1]] as const)act(m,t,'instance',c=>c.moveActive(x,y));act(m,'撤销布局','undo',c=>c.undo());
-    this.message.setAttribute('role','status');const details=el('details','relation-details');details.append(el('summary',undefined,'核对实例与来源'),this.source);rail.append(this.state,this.selection,details);this.panel.append(entry,this.message,body);
+    this.message.setAttribute('role','status');const details=el('details','relation-details');details.append(el('summary',undefined,'核对实例与来源'),this.source);rail.append(this.state,this.selection,details);this.panel.append(entry,this.message,body);this.bench=new WorkspaceBench(this.panel,entry);
     this.board.onchange=()=>{this.docs();this.paint();};this.pcb.onchange=()=>this.paint();this.active.onchange=()=>this.run(()=>this.canvas?.activate(this.active.value));
   }
   private run(fn:()=>void){this.error='';try{fn();}catch(e){this.error=errorMessage(e);}this.paint();}
-  sync(v:StudioView){if(v.sourceKey!==this.key){this.canvas?.destroy();this.canvas=null;this.key=v.sourceKey;this.enabled=false;this.host.replaceChildren();this.receipts.clear();this.serial=0;this.error='';this.inventory=v.boards;this.board.replaceChildren(new Option('选择板设计',''),...this.inventory.map(b=>new Option(b.title||'未命名板',b.boardRef)));this.docs();}
+  sync(v:StudioView){if(v.sourceKey!==this.key){this.bench.sync(null);this.canvas?.destroy();this.canvas=null;this.key=v.sourceKey;this.enabled=false;this.host.replaceChildren();this.receipts.clear();this.serial=0;this.error='';this.inventory=v.boards;this.board.replaceChildren(new Option('选择板设计',''),...this.inventory.map(b=>new Option(b.title||'未命名板',b.boardRef)));this.docs();}
     this.shared.disabled=!this.key||v.busy;this.shared.setAttribute('aria-pressed',String(this.enabled));this.single.setAttribute('aria-pressed',String(!this.enabled));this.mount.classList.toggle('relation-mode',this.enabled);this.panel.hidden=!this.enabled;
-    if(this.enabled){if(!this.canvas){try{this.canvas=new RelationCanvas(this.host,()=>this.paint());}catch(e){this.error=errorMessage(e);}}this.paint();}return this.enabled;}
+    if(this.enabled){if(!this.canvas){try{this.canvas=new RelationCanvas(this.host,()=>this.paint());}catch(e){this.error=errorMessage(e);}}this.paint();}else this.bench.sync(null);return this.enabled;}
   private docs(){const b=this.inventory.find(x=>x.boardRef===this.board.value),docs=b?.documents.filter(d=>d.kind==='PCB'&&d.available)??[];this.pcb.replaceChildren(new Option('选择 PCB 文档',''),...docs.map(d=>new Option(d.title||'未命名 PCB',d.id)));this.pcb.disabled=!docs.length;}
   private add(boardRef:string,doc:string){if(!this.canvas||!this.key)throw Error('请选择工程包。');const candidate=this.inventory.find(b=>b.boardRef===boardRef);if(!candidate||!doc)throw Error('请明确选择板与 PCB 文档。');const b=this.studio.relationBoard(this.key,boardRef,doc,crypto.randomUUID());const d=b.documents.find(x=>x.documentId===doc)!;const label=`${candidate.title||'未命名板'} · ${this.serial+1}`;this.canvas.add(b,doc,label);this.serial++;this.receipts.set(b.instanceId,{boardRef,doc,revision:b.snapshot.snapshotRevision,digest:d.sha256,archive:b.provenance.archiveSha256,coverage:b.snapshot.coverage.state==='partial'?'部分覆盖':b.snapshot.coverage.state});}
   private paintPins(v:ReturnType<RelationCanvas['view']>|undefined){
@@ -736,6 +738,6 @@ class RelationPanel {
     this.selection.textContent=v?.selection?`已选 ${a?.label??''} / ${v.selection.designator} · ${v.selection.objectId}`:'未选择器件';this.selection.dataset.instanceId=v?.selection?.instanceId??'';this.selection.dataset.objectId=v?.selection?.objectId??'';
     const pin=v?.pin;for(const k of ['projectId','componentId','pinId','documentId','revision','generation'] as const)this.selection.dataset[k]=pin?.[k]??'';
     if(pin){const row=v!.pinRows.find(row=>row.ref.pinId===pin.pinId);this.selection.textContent+=' · 针 '+(row?.number??'未知')+' · '+pin.pinId+' · '+(row?.net??'未知');}
-    this.paintPins(v);this.message.textContent=this.error||v?.message||'选择板设计和 PCB 文档。';this.message.classList.toggle('relation-error',!!this.error);
+    this.bench.sync(this.canvas);this.paintPins(v);this.message.textContent=this.error||v?.message||'选择板设计和 PCB 文档。';this.message.classList.toggle('relation-error',!!this.error);
     this.source.replaceChildren(...rows.map(i=>{const r=this.receipts.get(i.id),n=el('p');Object.assign(n.dataset,{instanceId:i.id,boardRef:r?.boardRef??'',documentId:i.documentId,x:String(i.x),y:String(i.y),scale:String(i.scale),flipped:String(i.flipped),revision:r?.revision??'',digest:r?.digest??'',archive:r?.archive??'',bounds:JSON.stringify(i.bounds),generation:i.generation});n.textContent=`${i.label} · ${r?.coverage??'待核对'} · 图面范围 ${(i.bounds.maxX-i.bounds.minX).toFixed(2)} × ${(i.bounds.maxY-i.bounds.minY).toFixed(2)} mm（非制造尺寸） · 实例 ${i.id} · PCB ${i.documentId} · 修订 ${r?.revision??'未知'} · 内容摘要 ${r?.digest??'未知'}`;return n;}));}
 }

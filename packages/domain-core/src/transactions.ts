@@ -1,13 +1,16 @@
-import type { BoardInstance, BoardSnapshot, Connection, InstanceEndpointRef, NoteRecord, NoteTarget, ProjectState } from './model.ts';
-import { addInstance } from './identity.ts';
-import { connectionStatuses, confirmConnection } from './connections.ts';
-import { DomainError, requireDomain, validateConnection, validateEndpoint, validateInstance, validateProject, validateSnapshot } from './validation.ts';
+import type { BoardInstance, BoardSnapshot, Connection, EvidenceRecord, InstanceEndpointRef, NoteRecord, NoteTarget, ProjectState } from './model.ts';
+import { addInstance, endpointKey } from './identity.ts';
+import { connectionStatuses, confirmConnection, recordDeviceProof, reviewDeviceProof, validateWireCandidate, validateWireDraft } from './connections.ts';
+import { DomainError, requireDomain, validateConnection, validateEndpoint, validateEvidence, validateInstance, validatePlanning, validateProject, validateSnapshot } from './validation.ts';
 
 // Every operation is explicit data. There is no callback, no prototype and no implicit merge.
 export type Operation =
   | { readonly type: 'updateSnapshot'; readonly designId: string; readonly snapshot: BoardSnapshot }
   | { readonly type: 'addInstance'; readonly instance: BoardInstance }
+  | { readonly type:'recordDeviceEvidence';readonly connectionId:string;readonly evidence:EvidenceRecord }
+  | { readonly type:'reviewDeviceEvidence';readonly connectionId:string;readonly evidenceId:string;readonly by:string;readonly at:string }
   | { readonly type: 'addConnection'; readonly connection: Connection }
+  | { readonly type: 'setConnectionPlanning'; readonly connectionId: string; readonly planning: NonNullable<Connection['planning']> }
   | { readonly type: 'setConnectionEndpoints'; readonly connectionId: string; readonly endpoints: readonly [InstanceEndpointRef | null, InstanceEndpointRef | null] }
   | { readonly type: 'confirmConnection'; readonly connectionId: string; readonly by: string; readonly at: string; readonly evidenceIds: readonly string[] }
   | { readonly type: 'removeConnection'; readonly connectionId: string }
@@ -23,8 +26,11 @@ export interface Command {
 
 const OPERATION_KEYS: Record<string, readonly string[]> = {
   updateSnapshot: ['designId', 'snapshot'],
+  recordDeviceEvidence:['connectionId','evidence'],
+  reviewDeviceEvidence:['connectionId','evidenceId','by','at'],
   addInstance: ['instance'],
   addConnection: ['connection'],
+  setConnectionPlanning: ['connectionId', 'planning'],
   setConnectionEndpoints: ['connectionId', 'endpoints'],
   confirmConnection: ['connectionId', 'by', 'at', 'evidenceIds'],
   removeConnection: ['connectionId'],
@@ -74,8 +80,11 @@ function parseJson(text: string, label: string): unknown {
 function checkPayload(operation: Operation): void {
   switch (operation.type) {
     case 'updateSnapshot': identifier(operation.designId, 'Design ID'); validateSnapshot(operation.snapshot); return;
+    case 'recordDeviceEvidence': identifier(operation.connectionId,'Connection ID'); validateEvidence(operation.evidence); return;
+    case 'reviewDeviceEvidence': identifier(operation.connectionId,'Connection ID'); identifier(operation.evidenceId,'Evidence ID'); identifier(operation.by,'Reviewer'); identifier(operation.at,'Review time'); return;
     case 'addInstance': validateInstance(operation.instance); return;
     case 'addConnection': validateConnection(operation.connection); return;
+    case 'setConnectionPlanning': identifier(operation.connectionId, 'Connection ID'); validatePlanning(operation.planning); return;
     case 'setConnectionEndpoints':
       identifier(operation.connectionId, 'Connection ID');
       requireDomain(Array.isArray(operation.endpoints) && operation.endpoints.length === 2, 'INVALID_INPUT', 'Endpoint pair');
@@ -211,6 +220,10 @@ function downgradeConnections(project: ProjectState): ProjectState {
     connections: project.connections.map(connection => connection.state === 'confirmed' && effective.get(connection.connectionId) !== true ? { ...connection, state: 'pending' as const } : connection),
   };
 }
+function requireNoSpliceDependents(project:ProjectState,c:Connection){
+  const terminals=c.endpoints.flatMap(e=>e?[endpointKey(e)]:[]).filter(k=>k!==c.planning?.splice?.id);
+  requireDomain(!project.connections.some(w=>w!==c&&w.planning?.splice&&terminals.includes(w.planning.splice.id)),'INVALID_BINDING','Remove dependent splices before replacing their rooted parent');
+}
 function applyOperation(project: ProjectState, operation: Operation, registry: SnapshotRegistry): ProjectState {
   switch (operation.type) {
     case 'updateSnapshot': {
@@ -222,17 +235,35 @@ function applyOperation(project: ProjectState, operation: Operation, registry: S
       const next: ProjectState = { ...project, designs: project.designs.map(item => item.designId === operation.designId ? { ...item, currentSnapshot: clone(operation.snapshot), historySnapshots: history } : item) };
       return downgradeConnections(reconcileNotes(next));
     }
+    case 'recordDeviceEvidence': return reconcileNotes(recordDeviceProof(project,operation.connectionId,operation.evidence));
+    case 'reviewDeviceEvidence': return reviewDeviceProof(project,operation.connectionId,operation.evidenceId,operation.by,operation.at);
     case 'addInstance': return reconcileNotes(addInstance(project, operation.instance));
     case 'addConnection': {
       requireDomain(operation.connection.state === 'draft' || operation.connection.state === 'candidate', 'INVALID_INPUT', 'Only draft or candidate connections can be added');
+      requireDomain(!operation.connection.evidence.some(e=>e.attestation)&&!operation.connection.confirmationHistory?.length,'INVALID_INPUT','Register independent evidence separately');
       requireDomain(operation.connection.confirmation === null, 'INVALID_INPUT', 'Added connection has no confirmation');
       requireDomain(!project.connections.some(item => item.connectionId === operation.connection.connectionId), 'DUPLICATE_ID', 'Connection');
+      if(operation.connection.planning){
+        requireDomain(operation.connection.evidence.every(e=>e.kind==='planning'),'INAPPLICABLE_EVIDENCE','A wiring plan cannot introduce device evidence');
+        if(operation.connection.state==='candidate')validateWireCandidate(project,operation.connection);
+        else validateWireDraft(project,operation.connection);
+      }
       return reconcileNotes({ ...project, connections: [...project.connections, clone(operation.connection)] });
+    }
+    case 'setConnectionPlanning': {
+      const c=project.connections.find(item=>item.connectionId===operation.connectionId);
+      requireDomain(c,'MISSING_REFERENCE','Connection');
+      // A display-only edit cannot create, erase, or reclassify a splice or its provenance.
+      requireDomain(canonical(c.planning?.draftOrigin??null)===canonical(operation.planning.draftOrigin??null) && canonical(c.planning?.splice??null)===canonical(operation.planning.splice??null) && (!c.planning || c.planning.rule===operation.planning.rule),'INVALID_INPUT','Routing cannot change wiring evidence');
+      return {...project,connections:project.connections.map(item=>item===c?{...item,planning:clone(operation.planning)}:item)};
     }
     case 'setConnectionEndpoints': {
       const connection = project.connections.find(item => item.connectionId === operation.connectionId);
       requireDomain(connection, 'MISSING_REFERENCE', 'Connection');
       requireDomain(connection.state === 'draft' || connection.state === 'candidate', 'CONFIRMED_CONNECTION', 'Only an unconfirmed connection can be rebound');
+      requireDomain(!connection.evidence.some(e=>e.attestation),'INVALID_INPUT','Independent evidence has fixed endpoints');
+      requireNoSpliceDependents(project,connection);
+      requireDomain(!connection.planning,'INVALID_INPUT','Re-preview planned endpoints and their evidence together');
       return reconcileNotes({ ...project, connections: project.connections.map(item => item.connectionId === operation.connectionId ? { ...item, state: 'draft' as const, endpoints: clone(operation.endpoints) } : item) });
     }
     case 'confirmConnection': {
@@ -244,6 +275,7 @@ function applyOperation(project: ProjectState, operation: Operation, registry: S
     case 'removeConnection': {
       const connection = project.connections.find(item => item.connectionId === operation.connectionId);
       requireDomain(connection, 'MISSING_REFERENCE', 'Connection');
+      requireNoSpliceDependents(project,connection);
       // Pending links may be retired explicitly; the removal is the user's recorded decision, not a silent side effect.
       requireDomain(connection.state !== 'confirmed', 'CONFIRMED_CONNECTION', 'Confirmed connections keep their audit trail');
       return reconcileNotes({ ...project, connections: project.connections.filter(item => item.connectionId !== operation.connectionId) });
@@ -259,6 +291,17 @@ export function applyCommand(state: ProjectState, command: Command, registry: Sn
   validateState(state);
   const prepared = prepareCommand(command);
   requireDomain(prepared.expectedRevision === state.revision, 'STALE_REVISION', `Expected revision ${prepared.expectedRevision}, current ${state.revision}`);
+  requireDomain(!prepared.operations.some(o=>o.type==='recordDeviceEvidence'||o.type==='reviewDeviceEvidence')||prepared.operations.length===1,'INVALID_INPUT','Independent evidence registration and review are separate standalone actions');
+  const saved = new Set(prepared.operations.flatMap(o=>o.type==='addConnection'&&o.connection.planning?[o.connection.connectionId]:[]));
+  requireDomain(!prepared.operations.some(o=>o.type==='confirmConnection'&&saved.has(o.connectionId)),'INVALID_INPUT','Saving and confirming a planning candidate are separate actions');
+  for(const op of prepared.operations){
+    if(op.type!=='addConnection')continue;
+    const c=op.connection,old=state.connections.find(w=>w.connectionId===c.connectionId);
+    if(old?.state==='draft'&&old.planning?.draftOrigin){
+      validateWireDraft(state,old);
+      requireDomain(c.state==='candidate'&&c.endpoints[0]&&endpointKey(c.endpoints[0])===endpointKey(old.endpoints[0]!)&&canonical(c.planning?.draftOrigin??null)===canonical(old.planning.draftOrigin),'INVALID_BINDING','Completing a planning draft must retain its source and origin');
+    }
+  }
   let next = clone(state);
   for (const operation of prepared.operations) next = applyOperation(next, operation, registry);
   // A command that changes nothing is not applied: no revision is consumed and no undo step is created.
@@ -277,6 +320,7 @@ export interface Preview {
 }
 function describe(before: ProjectState, after: ProjectState): string[] {
   const changes: string[] = [];
+  if(before.deviceContext?.deviceId!==after.deviceContext?.deviceId)changes.push('device context explicitly named');
   for (const design of after.designs) {
     const previous = before.designs.find(item => item.designId === design.designId);
     if (!previous) changes.push(`design:${design.designId} added`);
@@ -296,6 +340,7 @@ function describe(before: ProjectState, after: ProjectState): string[] {
     const previous = before.connections.find(item => item.connectionId === connection.connectionId);
     if (!previous) changes.push(`connection:${connection.connectionId} added (${connection.state})`);
     else {
+      if(canonical(previous.planning??null)!==canonical(connection.planning??null))changes.push(`connection:${connection.connectionId} planning changed`);
       if (previous.state !== connection.state) changes.push(`connection:${connection.connectionId} ${previous.state} -> ${connection.state}`);
       if (canonical(previous.endpoints) !== canonical(connection.endpoints)) changes.push(`connection:${connection.connectionId} endpoints changed`);
       if (canonical(previous.evidence) !== canonical(connection.evidence)) changes.push(`connection:${connection.connectionId} evidence changed`);

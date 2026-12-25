@@ -531,11 +531,15 @@ export function renderPcb(opened: OpenedDoc, api: RenderApi): void {
 
   // net per placed pad: PAD_NET id = ["PAD_NET", "<componentId>", "<padNum>", …]
   // — shared by the in-copper net labels and the ratsnest builder
-  const netOfPad = new Map<string, string>();
+  // Display numbers are aliases: different source pads may carry the same number.
+  // A duplicate placed binding cannot label or paint either pad as a net member.
+  const netOfPad = new Map<string, string | null>();
+  const bindingKey=(owner:string|undefined,num:unknown,pad:string)=>JSON.stringify([owner,String(num),pad]);
   for (const r of seg.recs) {
-    if (r.type !== 'PAD_NET') continue;
-    const p = padNetIdParts(r.id);
-    if (p && r.data.padNet) netOfPad.set(`${p[0]}:${p[1]}`, String(r.data.padNet));
+    const a=r.idVal;
+    if(r.type!=='PAD_NET'||!Array.isArray(a)||a.length!==4||a[0]!=='PAD_NET')continue;
+    const key=bindingKey(a[1],a[2],a[3]);
+    netOfPad.set(key,!netOfPad.has(key)&&typeof r.data.padNet==='string'?r.data.padNet:null);
   }
 
   // per-net special color (#net-colors): NET id = flattened "NET,<name>" carries
@@ -977,7 +981,8 @@ export function renderPcb(opened: OpenedDoc, api: RenderApi): void {
           const gx = Number(target.x) || 0, gy = Number(target.y) || 0;
           const gr = ((Number(target.rotation) || 0) * Math.PI) / 180;
           const gc = Math.cos(gr), gs = Math.sin(gr);
-          const padNet = netOfPad.get(`${compId}:${d.num ?? ''}`) ?? (d.padNet != null ? String(d.padNet) : undefined);
+          const key=bindingKey(compId,d.num,r.id);
+          const padNet = netOfPad.has(key) ? netOfPad.get(key) ?? undefined : (d.padNet != null ? String(d.padNet) : undefined);
           // through-hole pad copper hangs off the MULTI-Layer group: the barrel
           // spans every copper face, so the client keeps the ring above inner
           // tracks too — routing it to the face group (most TH pads carry
@@ -1316,6 +1321,7 @@ export function renderPcb(opened: OpenedDoc, api: RenderApi): void {
     api.addObject({
       id: r.id, rec: r, node: g, label: `元件 ${r.id}`, kind: 'component',
       title: attrValue(attrs, 'Designator') ?? String(d.attrs?.['Designator'] ?? d.attrs?.['Name'] ?? r.id),
+      componentWrappers: [...wrappers.values()],
       bbox: compBox,
       pickBox: pickBox ? (compBox ? unionBox(compBox, pickBox) : pickBox) : undefined,
       // 旋转非零的元件按自身坐标系联合外框的旋转后四角贴合选中;0° 不标注,
@@ -1858,7 +1864,7 @@ export function renderPcb(opened: OpenedDoc, api: RenderApi): void {
       const a = (ang(Number(d.angle ?? 0)) * Math.PI) / 180;
       for (const pr of fp.recs) {
         if (pr.type !== 'PAD') continue;
-        const net = netOfPad.get(`${r.id}:${pr.data.num}`);
+        const net = netOfPad.get(bindingKey(r.id,pr.data.num,pr.id));
         if (!net) continue;
         const lx = X(Number(pr.data.centerX ?? 0), fxf), ly = Y(Number(pr.data.centerY ?? 0), fxf);
         const p: [number, number] = [gx + lx * Math.cos(a) - ly * Math.sin(a), gy + lx * Math.sin(a) + ly * Math.cos(a)];

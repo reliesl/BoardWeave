@@ -1,6 +1,6 @@
 // Local, structured reads. Only the trusted host retains issue/revoke and the
 // project provider. A request cannot supply its own project, policy or clock.
-import { connectionStatus, connectionStatuses, DomainError, endpointKey, trace, validateProject, type InstanceEndpointRef, type ProjectState } from './docIndex.ts';
+import { connectionStatus, connectionStatuses, DomainError, endpointKey, trace, tracePaths, scopeTraceProject, validateProject, type InstanceEndpointRef, type ProjectState } from './docIndex.ts';
 
 const tools = ['project-understanding', 'component-analysis', 'signal-tracing', 'wiring-review'] as const;
 const fields = ['names', 'nets', 'evidence'] as const;
@@ -123,21 +123,8 @@ function component(ctx: Context, args: unknown) {
 // Filter BEFORE traversal. A path may not leave an allowed instance and then
 // re-enter elsewhere. Hidden connections must not even contribute a boundary.
 function scopedGraph({ project, policy }: Context): ProjectState {
-  const allowed = new Set(policy.instances), instances = project.instances.filter(i => allowed.has(i.instanceId));
-  const designs = new Set(instances.map(i => i.designId));
-  const visible = (e: InstanceEndpointRef | null) => e === null || allowed.has(e.instanceId);
-  return { projectId: project.projectId, deviceId: project.deviceId, revision: project.revision, instances,
-    designs: project.designs.filter(d => designs.has(d.designId)).map(d => ({ ...d, historySnapshots: [] })),
-    connections: project.connections.flatMap(c => {
-      if (!c.endpoints.every(visible) || (c.confirmation && !c.confirmation.endpoints.every(r => visible(r.endpoint)))) return [];
-      const evidence = c.evidence.filter(e => e.endpoints.every(r => visible(r.endpoint)));
-      // Do not resurrect a connection if a required proof is outside scope.
-      // Unselected historical proofs, however, must not alter visible topology.
-      const keep = new Set(evidence.map(e => e.evidenceId));
-      if (c.confirmation?.evidenceIds.some(id => !keep.has(id))) return [];
-      return [{ ...c, evidence }];
-    }),
-    notes: [], layouts: [], resources: [], schemes: [] };
+  // Filtering must also drop a dependent splice when its rooted line is not visible.
+  return scopeTraceProject(project,policy.instances);
 }
 function boundPin(ctx: Context, raw: unknown, snapshot: unknown): InstanceEndpointRef {
   const ref = componentRef(raw, true);
@@ -145,11 +132,25 @@ function boundPin(ctx: Context, raw: unknown, snapshot: unknown): InstanceEndpoi
   return { ...ref, pinId: ref.pinId };
 }
 function signal(ctx: Context, args: unknown) {
-  const a = record(args, ['ref', 'snapshot', 'limit'], ['mode']);
+  const a = record(args, ['ref', 'snapshot', 'limit'], ['mode','operation','target','targetSnapshot','maxPaths','maxDepth']);
   const mode = Object.hasOwn(a, 'mode') ? a.mode : 'device';
   need(mode === 'device' || mode === 'planning', 'schema');
   const limit = integer(a.limit, 1, ctx.policy.budget, 'budget');
   const start = boundPin(ctx, a.ref, a.snapshot), graph = scopedGraph(ctx);
+  if(Object.hasOwn(a,'operation')){
+    const op=a.operation;need(op==='all'||op==='local'||op==='cross'||op==='two-point','schema');
+    need((op==='two-point')===Object.hasOwn(a,'target')&&(op==='two-point')===Object.hasOwn(a,'targetSnapshot'),'schema');
+    const target=op==='two-point'?boundPin(ctx,a.target,a.targetSnapshot):undefined;
+    const maxPaths=integer(a.maxPaths??Math.min(8,limit),1,ctx.policy.budget,'budget'),maxDepth=integer(a.maxDepth??Math.min(12,limit),1,ctx.policy.budget,'budget');
+    const r=tracePaths(graph,{start,...(target?{target}:{}),operation:op,mode,maxVisited:limit,maxPaths,maxDepth,maxScans:Math.max(5000,256*limit),maxMs:1500});
+    const budget=ctx.policy.budget,proof=ctx.requested.includes('evidence'),net=ctx.requested.includes('nets')&&ctx.requested.includes('names');
+    need(r.boundaries.length<=budget&&r.edges.length<=budget&&r.paths.reduce((n,p)=>n+p.nodes.length+p.connections.length,0)<=budget&&(!proof||r.edges.reduce((n,e)=>n+e.evidence.length,0)<=budget),'budget');
+    // Opaque per-response indices, never the node key (it may include a name-bearing net ID).
+    const ord=new Map(r.nodes.map((n,i)=>[n.id,i]));const groups=r.nodes.map((n,index)=>({index,instanceId:n.instanceId,revision:n.revision,members:n.members,...(net?{netId:n.netId}:{})}));
+    const edges=r.edges.map(e=>({from:e.from,to:e.to,source:{type:'evidence' as const,...(proof?{connectionId:e.connectionId,evidence:e.evidence.map(v=>({evidenceId:v.evidenceId,kind:v.kind,bindings:v.endpoints.map(k=>({endpoint:k.endpoint,revision:k.revision}))}))}:{})}}));
+    return {mode,state:r.truncated?'truncated':r.outcome,operation:op,ruleVersion:r.ruleVersion,endpoints:r.endpoints,groups,edges,paths:r.paths.map(p=>({groups:p.nodes.map(n=>ord.get(n)!),...(proof?{connections:p.connections}:{steps:p.connections.length})})),boundaries:r.boundaries.map(b=>({reason:b.reason,...(b.endpoint?{endpoint:b.endpoint}:{}),...(proof&&b.connectionId?{connectionId:b.connectionId}:{})})),truncated:r.truncated};
+  }
+  need(!['target','targetSnapshot','maxPaths','maxDepth'].some(k=>Object.hasOwn(a,k)),'schema');
   const result = trace(graph, start, { mode, maxVisited: limit });
   need(result.edges.length <= ctx.policy.budget && result.boundaries.length <= ctx.policy.budget, 'budget');
   let evidenceBudget = ctx.policy.budget;

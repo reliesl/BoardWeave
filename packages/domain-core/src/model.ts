@@ -53,7 +53,11 @@ export type EndpointBinding =
   | { readonly status: 'unique'; readonly endpoint: InstanceEndpointRef; readonly revision: string }
   | { readonly status: 'ambiguous' | 'deleted' | 'uncovered' | 'missing'; readonly endpoint: InstanceEndpointRef };
 export interface EndpointRevision { readonly endpoint: InstanceEndpointRef; readonly revision: string }
+export interface EvidenceAttestation {
+  readonly observer:string; readonly citation:string; readonly locator:string; readonly observedAt:string;
+}
 export interface EvidenceRecord {
+  readonly attestation?:EvidenceAttestation;
   readonly evidenceId: string;
   readonly kind: EvidenceKind;
   readonly applicableDeviceId: string;
@@ -66,12 +70,24 @@ export interface ConnectionConfirmation {
   readonly endpoints: readonly [EndpointRevision, EndpointRevision];
   readonly evidenceIds: readonly string[];
 }
+export type WireSide = 'left'|'right'|'top'|'bottom'|'auto';
+export interface WirePlanning {
+  readonly rule: string;
+  // One-ended draft receipt is not electrical evidence; keep it when the user completes the line.
+  readonly draftOrigin?: { readonly at:string; readonly revision:string; readonly objectId:string; readonly pinRevision:string; readonly generation:string };
+  readonly bundle?: string;
+  readonly branch?: readonly string[];
+  readonly splice?: { readonly id: string; readonly source: string };
+  readonly route?: { readonly unit: 'relation-mm'; readonly sourceSide?: WireSide; readonly targetSide?: WireSide; readonly bends?: readonly (LayoutPoint & { readonly locked?: boolean })[] };
+}
 export interface Connection {
+  readonly planning?: WirePlanning;
   readonly connectionId: string;
   readonly state: 'draft' | 'candidate' | 'confirmed' | 'pending';
   readonly endpoints: readonly [InstanceEndpointRef | null, InstanceEndpointRef | null];
   readonly evidence: readonly EvidenceRecord[];
   readonly confirmation: ConnectionConfirmation | null;
+  readonly confirmationHistory?:readonly ConnectionConfirmation[];
 }
 export type NoteTarget =
   | { readonly kind: 'endpoint'; readonly endpoint: InstanceEndpointRef }
@@ -97,6 +113,8 @@ export type AssemblyPlacement = { readonly state: 'unplaced' } | { readonly stat
 export interface AssemblySchemePlacement { readonly instanceId: string; readonly placement: AssemblyPlacement }
 export interface AssemblyScheme { readonly schemeId: string; readonly displayName: string; readonly placements: readonly AssemblySchemePlacement[] }
 export interface ProjectState {
+  // Explicitly supplied equipment identity. Never infer it from the workspace/board name.
+  readonly deviceContext?: { readonly deviceId:string; readonly namedBy:string; readonly namedAt:string };
   readonly projectId: string; readonly deviceId: string; readonly revision: number;
   readonly designs: readonly BoardDesign[]; readonly instances: readonly BoardInstance[];
   readonly connections: readonly Connection[]; readonly notes: readonly NoteRecord[];
